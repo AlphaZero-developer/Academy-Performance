@@ -5,6 +5,7 @@ impl Actor<'_> {
 	/// Групповые занятия и фактическое решение учитываются позже в Python.
 	pub(super) fn deadline(&self, rest: f64, known: bool, debt: f64) -> i64 {
 		let now = self.now;
+		let hygiene_start = (self.sleep_start - super::HYGIENE_LEAD).rem_euclid(DAY);
 		let mut next = now - now.rem_euclid(60) + 60;
 		let mut add = |candidate: i64| {
 			if candidate > now {
@@ -16,16 +17,15 @@ impl Actor<'_> {
 			(self.sleep_start, self.sleep_duration),
 			(self.meal_start, self.meal_duration),
 			(self.campus_meal_start, self.campus_meal_duration),
-			((self.sleep_start - 30).rem_euclid(DAY), 15),
+			(hygiene_start, super::HYGIENE_DURATION),
 		] {
-			if phase == (self.sleep_start - 30).rem_euclid(DAY) && duration == 15 && !self.hygiene
-			{
+			if phase == hygiene_start && duration == super::HYGIENE_DURATION && !self.hygiene {
 				continue;
 			}
 
-			for (a, b) in periods(now, now + 60, phase, duration) {
-				add(a);
-				add(b);
+			for (start, end) in periods(now, now + 60, phase, duration) {
+				add(start);
+				add(end);
 			}
 		}
 
@@ -52,8 +52,13 @@ impl Actor<'_> {
 		if !known {
 			add(now + 1);
 		} else if !self.locked {
-			add(now + 1.max((rest - self.need * 0.30).abs() as i64));
-			add(now + 1.max(((debt - self.need * 0.65).abs() / 1.01) as i64));
+			add(now + 1.max((rest - self.need * crate::sleep::MIN_REST_RATIO).abs() as i64));
+			add(
+				now
+					+ 1.max(
+						((debt - self.need * crate::sleep::RECOVERY_DEBT_RATIO).abs() / 1.01) as i64,
+					),
+			);
 		}
 
 		next

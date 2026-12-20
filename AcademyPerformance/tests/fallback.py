@@ -1,8 +1,8 @@
 """Перехватчики не должны устанавливаться при ошибке загрузки или несовместимом ABI."""
 
-from pathlib import Path
-import sys
 import ctypes
+import sys
+from pathlib import Path
 
 sys.argv[1:] = ["12", "0", "fixture"]
 fixture = Path(__file__).with_name("tick.py")

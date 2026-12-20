@@ -1,30 +1,33 @@
 """Штатный генератор для смешанных списков и миграции старых сохранений."""
 
 import functools
-from ..scratch import _local
 from collections.abc import Mapping
 
+from ..bridge.layout import Response, Row
+from ..rules import DAY
+from ..scratch import _local
 
-def install(s):
-	context = s.rnpc_routine_context
-	advance = s._rnpc_routine_advance
-	plan = s._rnpc_routine_plan
-	deadline = s.rnpc_routine_deadline
+
+def install(store):
+	context = store.rnpc_routine_context
+	advance = store._rnpc_routine_advance
+	plan = store._rnpc_routine_plan
+	deadline = store.rnpc_routine_deadline
 
 	@functools.wraps(context)
 	def tick_context(actor, npc, now=None, forecast=False, shared=None):
 		batch = getattr(_local, "active", None)
 		if batch and shared is not None and not forecast and now == batch.now:
 			row = batch.rows.get(id(npc))
-			if row and batch.out[row[0] + 43] == 1:
+			if row and batch.out[row[Row.OFFSET] + Response.VALID] == 1:
 				return dict(
 					_batch=batch,
-					locked=row[7],
+					locked=row[Row.LOCKED],
 					school_locations=shared["school"],
-					hour=now % 1440 // 60,
+					hour=now % DAY // 60,
 					day=batch.day % 7 + 1,
-					rain=s.is_rain,
-					init_history=not row[6],
+					rain=store.is_rain,
+					init_history=not row[Row.PREVIOUS],
 					observed_until=now,
 				)
 		return context(actor, npc, now, forecast, shared)
@@ -35,7 +38,7 @@ def install(s):
 		if batch is None:
 			return advance(npc, state, now, ctx)
 		row = batch.rows[id(npc)]
-		if row[5] == 0:
+		if row[Row.PHASE] == 0:
 			if (
 				type(state) is dict
 				and state.get("legacy_home_checked")
@@ -43,7 +46,7 @@ def install(s):
 			):
 				state = state.copy()
 			else:
-				state = s._rnpc_routine_home_migration(npc, state, now)
+				state = store._rnpc_routine_home_migration(npc, state, now)
 
 			applied = state.get("applied") or {}
 			if (
@@ -52,12 +55,12 @@ def install(s):
 			):
 				first = batch.advance(npc, state, now, ctx)
 				state["attendance"] = first["attendance"]
-			state["profile"] = row[1]
-			row[5] = 1
+			state["profile"] = row[Row.PROFILE]
+			row[Row.PHASE] = 1
 			return state
 		result = batch.advance(npc, state, now, ctx)
 
-		result["applied"] = getattr(s, "dict", dict)(state["applied"])
+		result["applied"] = getattr(store, "dict", dict)(state["applied"])
 		for key in (
 			"outing",
 			"capacity_until",
@@ -66,8 +69,10 @@ def install(s):
 			"legacy_home_until",
 		):
 			if key in state:
-				v = state[key]
-				result[key] = getattr(s, "dict", dict)(v) if isinstance(v, Mapping) else v
+				value = state[key]
+				result[key] = (
+					getattr(store, "dict", dict)(value) if isinstance(value, Mapping) else value
+				)
 		return result
 
 	@functools.wraps(plan)
@@ -87,22 +92,22 @@ def install(s):
 	def tick_deadline(actor, npc, now):
 		batch = getattr(_local, "active", None)
 		row = batch.rows.get(id(npc)) if batch and batch.now == now else None
-		if not row or row[5] < 2:
+		if not row or row[Row.PHASE] < 2:
 			return deadline(actor, npc, now)
 		ctx = empty_context
 		if "_group_activity_until" in npc or "_group_activity_cooldown" in npc:
 			ctx = {}
-			clock = s.academy_activity_clock()
+			clock = store.academy_activity_clock()
 			for key, field in (
 				("_group_activity_until", "group_until"),
 				("_group_activity_cooldown", "group_cooldown"),
 			):
-				v = npc.get(key)
-				if isinstance(v, (int, float)) and v > clock:
-					ctx[field] = now + int(v - clock)
+				value = npc.get(key)
+				if isinstance(value, (int, float)) and value > clock:
+					ctx[field] = now + int(value - clock)
 		return batch.next_update(npc, npc["_routine_state"], now, ctx)
 
-	s.rnpc_routine_context = tick_context
-	s._rnpc_routine_advance = tick_advance
-	s._rnpc_routine_plan = tick_plan
-	s.rnpc_routine_deadline = tick_deadline
+	store.rnpc_routine_context = tick_context
+	store._rnpc_routine_advance = tick_advance
+	store._rnpc_routine_plan = tick_plan
+	store.rnpc_routine_deadline = tick_deadline

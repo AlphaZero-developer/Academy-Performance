@@ -5,6 +5,10 @@ import functools
 import sys
 import time
 
+WM_NULL = 0
+HEARTBEAT_SECONDS = 1.0
+PUMP_INTERVAL_SECONDS = 0.1
+
 
 def install(api):
 	if sys.platform != "win32":
@@ -24,10 +28,10 @@ def install(api):
 		nonlocal next_post
 		now = time.monotonic()
 		if now >= next_post:
-			next_post = now + 1.0
+			next_post = now + HEARTBEAT_SECONDS
 			# До следующего опроса SDL сообщение остаётся в очереди.
 			# Если игровой цикл остановлен, новых сообщений не будет.
-			post(thread_id, 0, 0, 0)
+			post(thread_id, WM_NULL, 0, 0)
 
 	heartbeat._ap_window = True
 	callbacks.append(heartbeat)
@@ -53,7 +57,7 @@ def _prepare_screens(api):
 		nonlocal next_poll
 		now = time.monotonic()
 		if now >= next_poll and getattr(api.game.interface, "started", False):
-			next_poll = now + 0.1
+			next_poll = now + PUMP_INTERVAL_SECONDS
 			pump()
 		return original(self)
 

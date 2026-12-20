@@ -1,9 +1,15 @@
 """Перепроверка подписок после замены вложенных объектов и rollback."""
 
-import functools, sys
+import functools
+import sys
 from collections.abc import Mapping
+
 from ..bridge.records import _reader
 from ..scratch import _local
+
+# Тот же порядок типов задан в ffi/watch.rs.
+_DICT_INDEX = 6
+_MAX_WATCH_DEPTH = 5
 
 
 def install(runtime, watched):
@@ -50,7 +56,7 @@ def install(runtime, watched):
 		# типы. Смена словаря при rollback автоматически выводит из быстрого пути.
 		if (
 			keys
-			and type(npc) is keys[6]
+			and type(npc) is keys[_DICT_INDEX]
 			and id(npc) not in records._pages
 			and watched(npc, actor, keys, runtime._watches, records._pages, runtime._birthday_ids)
 		):
@@ -73,7 +79,7 @@ def install(runtime, watched):
 		if not already_watched(value, actor, None):
 			runtime._watch(value, actor, depth=depth)
 			return
-		if depth < 5:
+		if depth < _MAX_WATCH_DEPTH:
 			for child in (
 				dict.values(value)
 				if isinstance(value, dict) and type(_reader(value)) is type({}.get)

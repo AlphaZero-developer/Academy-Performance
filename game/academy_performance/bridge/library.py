@@ -1,8 +1,10 @@
 """Проверка известных версий и декларации ABI. До успеха игра не перехватывается."""
 
 import ctypes
-import os
 import hashlib
+import os
+
+from .layout import ABI_VERSION
 
 _FILES = {
 	"game/python-packages/academy_npc_routines.py": (
@@ -27,7 +29,7 @@ def open_library(folder):
 				raise RuntimeError("unsupported game module " + name)
 	dll = ctypes.CDLL(os.path.join(folder, "academy_performance.dll"))
 	bridge = ctypes.PyDLL(os.path.join(folder, "academy_performance.dll"))
-	if dll.ap_layout() != 5:
+	if dll.ap_layout() != ABI_VERSION:
 		raise RuntimeError("incompatible schedule kernel")
 	bridge.ap_watched.argtypes = [ctypes.py_object] * 6
 	dll.prepare = bridge.ap_pack_v3

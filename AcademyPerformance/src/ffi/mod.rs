@@ -1,12 +1,18 @@
 //! Точки входа ctypes. Все указатели действительны только во время вызова.
 
+mod flags;
+pub(crate) mod layout;
+mod pack;
+mod python;
+mod watch;
+
 pub(crate) mod input;
 pub(crate) mod output;
 
 use crate::runtime::{batch, pool};
 
-pub type Input = [f64; 80];
-pub type Output = [f64; 44];
+pub type Input = [f64; layout::request::WIDTH];
+pub type Output = [f64; layout::response::WIDTH];
 
 /// Создаёт пул один раз и возвращает фактическое число потоков.
 #[no_mangle]
@@ -32,13 +38,13 @@ pub unsafe extern "C" fn ap_batch_v1(
 
 	if input.is_null()
 		|| output.is_null()
-		|| n > 1_000_000
+		|| n > layout::MAX_ROWS
 		|| !(0..=10_000_000_000).contains(&now)
 	{
 		return -2;
 	}
 
-	// Размеры строк закреплены в ap_npc.py. Rayon завершит работу до возврата в Python.
+	// Размеры строк закреплены в layout.rs. Rayon завершит работу до возврата в Python.
 	let inputs = unsafe { std::slice::from_raw_parts(input, n) };
 	let outputs = unsafe { std::slice::from_raw_parts_mut(output, n) };
 
@@ -47,13 +53,9 @@ pub unsafe extern "C" fn ap_batch_v1(
 	}))
 	.map_or(-3, |_| 0)
 }
-mod flags;
-mod pack;
-mod python;
-mod watch;
 
 /// Версия протокола DLL и Python.
 #[no_mangle]
 pub extern "C" fn ap_layout() -> i32 {
-	5
+	layout::ABI_VERSION
 }

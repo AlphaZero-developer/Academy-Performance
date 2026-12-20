@@ -1,6 +1,7 @@
 # Публикуем только исходники мода и документацию.
 /*
 !/.gitignore
+!/.editorconfig
 !/README.md
 !/game/
 /game/*
@@ -23,6 +24,7 @@
 !/AcademyPerformance/src/**/*.rs
 !/AcademyPerformance/tests/
 /AcademyPerformance/tests/*
+!/AcademyPerformance/tests/layout.py
 !/AcademyPerformance/tests/tick.py
 !/AcademyPerformance/tests/equivalence.py
 !/AcademyPerformance/tests/fallback.py

@@ -36,3 +36,7 @@ pub(crate) fn evaluate(actor: &Actor<'_>) -> Schedule {
 		deadline,
 	}
 }
+
+// Окно гигиены привязано ко сну и может переходить через полночь.
+const HYGIENE_LEAD: i64 = 30;
+const HYGIENE_DURATION: i64 = 15;

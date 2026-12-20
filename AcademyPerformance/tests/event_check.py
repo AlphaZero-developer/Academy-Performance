@@ -8,6 +8,7 @@ from pathlib import Path
 
 path = Path(__file__).with_name("event-result.txt")
 baseline = []
+SEED = 123456
 
 
 def log(*args):
@@ -16,37 +17,38 @@ def log(*args):
 
 
 def run(api):
-	s = api.store
-	first = not baseline
+	store = api.store
+	is_baseline = not baseline
 	try:
-		fn = s.someone_from_rnpcs
-		assert fn._ap_events
-		if first:
-			fn = fn.__wrapped__
+		select_actor = store.someone_from_rnpcs
+		assert select_actor._ap_events
+		if is_baseline:
+			select_actor = select_actor.__wrapped__
 		api.random.reset()
-		api.random.seed(123456)
-		random.seed(123456)
-		s.location_gg = "park"
+		api.random.seed(SEED)
+		random.seed(SEED)
+		store.location_gg = "park"
 		total = 0
-		rows = []
-		for row in s.dict_with_sorted_events_for_game_variable.values():
-			expr = row["condition"] + " and not npc_id in events_was_in_use_for_rnpcs"
+		results = []
+		for row in store.dict_with_sorted_events_for_game_variable.values():
+			condition = row["condition"] + " and not npc_id in events_was_in_use_for_rnpcs"
 			start = time.perf_counter()
-			result = fn(expr)
+			result = select_actor(condition)
 			total += time.perf_counter() - start
 			state = (api.random.getstate(), getattr(api.random, "stack", []), random.getstate())
-			rows.append((result, hashlib.sha256(repr(state).encode()).hexdigest()))
-		log("original" if first else "mod", len(rows), total, len(set(rows)))
-		if first:
-			baseline.extend(rows)
+			results.append((result, hashlib.sha256(repr(state).encode()).hexdigest()))
+		log("original" if is_baseline else "mod", len(results), total, len(set(results)))
+		if is_baseline:
+			baseline.extend(results)
 		else:
-			assert baseline == rows, [
-				i for i, pair in enumerate(zip(baseline, rows)) if pair[0] != pair[1]
+			assert baseline == results, [
+				i for i, pair in enumerate(zip(baseline, results)) if pair[0] != pair[1]
 			]
 			log("equal")
 	except Exception:
 		log(traceback.format_exc())
 		api.quit()
-	if first:
+	# Перезагрузка убирает побочные эффекты условий между двумя прогонами.
+	if is_baseline:
 		api.load("qa-current")
 	api.quit()

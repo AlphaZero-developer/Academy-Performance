@@ -1,14 +1,18 @@
 """Занятость обновляется сразу, свободное место может занять следующий NPC."""
 
-from .commit import _commit
+from ..bridge.layout import Row
 from ..bridge.writes import release_idle
+from ..rules import Activity
+from .commit import _commit
 
 
-def redistribute(s, runtime, batch, touched, decisions, mapping, contexts, school, now, registered):
+def redistribute(
+	store, runtime, batch, touched, decisions, mapping, contexts, school, now, registered
+):
 	changed = False
-	release_pair = s._rnpc_routine_release_pair
-	in_progress = s.rnpc_activity_bout_in_progress
-	capacity = max(0, int(getattr(s.persistent, "maximum_RNPCs_in_location", 20)))
+	release_pair = store._rnpc_routine_release_pair
+	in_progress = store.rnpc_activity_bout_in_progress
+	capacity = max(0, int(getattr(store.persistent, "maximum_RNPCs_in_location", 20)))
 	buckets, occupancy = runtime.capacity_buckets(touched.items(), capacity)
 	for location, inhabitants in buckets.items():
 		yield None
@@ -28,7 +32,11 @@ def redistribute(s, runtime, batch, touched, decisions, mapping, contexts, schoo
 			):
 				continue
 			destination = "apartament"
-			activity, kind = (122, "meal") if result["kind"] == "meal" else (123, "home")
+			activity, kind = (
+				(Activity.HOME_MEAL, "meal")
+				if result["kind"] == "meal"
+				else (Activity.HOME, "home")
+			)
 			if (
 				result["kind"] == "meal"
 				and not npc.get("is_this_milf")
@@ -37,7 +45,7 @@ def redistribute(s, runtime, batch, touched, decisions, mapping, contexts, schoo
 			):
 				candidates = tuple(
 					dict.fromkeys(
-						(s.rnpc_classroom(npc), "corridor_school", "join_school", "library")
+						(store.rnpc_classroom(npc), "corridor_school", "join_school", "library")
 					)
 				)
 				destination = next(
@@ -46,13 +54,13 @@ def redistribute(s, runtime, batch, touched, decisions, mapping, contexts, schoo
 						for place in candidates
 						if place != location
 						and occupancy.get(place, 0) < capacity
-						and s.rnpc_activity_location_available(npc, place)
+						and store.rnpc_activity_location_available(npc, place)
 					),
 					None,
 				)
 				if destination is None:
 					continue
-				activity = 65
+				activity = Activity.MEAL
 			fast = registered(npc)
 			put = dict.__setitem__ if fast else type(npc).__setitem__
 			release_idle(actor, npc, release_pair, fast)
@@ -75,7 +83,7 @@ def redistribute(s, runtime, batch, touched, decisions, mapping, contexts, schoo
 				reason="location_capacity",
 			)
 			fallback = mapping(data)
-			context = contexts[batch.rows[id(npc)][7]]
+			context = contexts[batch.rows[id(npc)][Row.LOCKED]]
 			put(
 				npc,
 				"_routine_state",

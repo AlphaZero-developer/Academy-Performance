@@ -1,47 +1,75 @@
 """Восстановление числовых типов и независимых копий истории для rollback."""
 
+from ..bridge.layout import Response, Row
 from ..bridge.records import _reader
 from ..diagnostics import stats
+from ..rules import (
+	DAY,
+	MAX_PRESSURE,
+	POLICY_VERSION,
+	PROFILE_VERSION,
+	SCHOOL_START,
+	Activity,
+)
 
+# Биты integer_mask из sleep/fatigue.rs сохраняют типы чисел при откате.
+_INT_PRESSURE = 1
+_INT_DEBT = 2
+_INT_FATIGUE = 4
 
 _REASONS = ("regular", "late_choice", "recovery_then_school", "oversleep", "full_day_skip")
 
 
 def advance(self, npc, old, now, ctx, applied_override=None, read=None):
 	row = self.rows[id(npc)]
-	idx, p, resp, club, campus, phase, prev, locked = row
-	o = self.out
-	if o[idx + 43] != 1 or bool(ctx.get("locked")) != locked or ctx.get("manual_intervals"):
+	offset, profile, responsibility, _, _, phase, previous, locked = row
+	output = self.out
+	if (
+		output[offset + Response.VALID] != 1
+		or bool(ctx.get("locked")) != locked
+		or ctx.get("manual_intervals")
+	):
 		raise ValueError("unsupported state")
-	if not phase and old.get("updated_at") != prev.get("updated_at"):
+	if not phase and old.get("updated_at") != previous.get("updated_at"):
 		raise ValueError("changed state")
 	if phase > 1 and old.get("updated_at") != now:
 		raise ValueError("stale batch")
 	last = old.get("updated_at", now)
-	logs = [(int(o[j]), int(o[j + 1])) for j in range(idx + 17, idx + 17 + int(o[idx + 16]) * 2, 2)]
+	start = offset + Response.SLEEP_LOG
+	end = start + 2 * int(output[offset + Response.SLEEP_COUNT])
+	logs = [(int(output[position]), int(output[position + 1])) for position in range(start, end, 2)]
 	if phase:
-		p = _copy_profile(p)
-	pressure, debt, fatigue = o[idx], o[idx + 1 + 2 * bool(phase)], o[idx + 2 + 2 * bool(phase)]
-	bounds = int(o[idx + 41 + bool(phase)])
+		profile = _copy_profile(profile)
+	# Игра повторно вызывает advance после применения решения. Для второго
+	# вызова Rust уже рассчитал усталость с учётом обновлённой истории.
+	pressure = output[offset + Response.PRESSURE]
+	if phase:
+		debt = output[offset + Response.REPEATED_DEBT]
+		fatigue = output[offset + Response.REPEATED_FATIGUE]
+		integer_mask = int(output[offset + Response.REPEATED_INTEGER_MASK])
+	else:
+		debt = output[offset + Response.DEBT]
+		fatigue = output[offset + Response.FATIGUE]
+		integer_mask = int(output[offset + Response.INTEGER_MASK])
 	read = read or _reader(npc)
-	loc, activity = read("location_npc"), read("activity")
+	location, activity = read("location_npc"), read("activity")
 	observed = {
 		"at": now,
 		"locked": locked,
-		"asleep": activity == 126 and loc in self.ar._PRIVATE and not locked,
-		"location": loc,
+		"asleep": activity == Activity.SLEEP and location in self.ar._PRIVATE and not locked,
+		"location": location,
 		"activity": activity,
 		"until": int(ctx["observed_until"]),
 	}
 	result = dict(
-		version=1,
-		profile=p,
+		version=PROFILE_VERSION,
+		profile=profile,
 		updated_at=now,
 		sleep_log=logs,
-		known_history=bool(o[idx + 5]),
-		debt=int(debt) if bounds & 2 or debt == 4320 else debt,
-		sleep_pressure=int(pressure) if bounds & 1 else pressure,
-		fatigue=int(fatigue) if bounds & 4 else fatigue,
+		known_history=bool(output[offset + Response.KNOWN_HISTORY]),
+		debt=int(debt) if integer_mask & _INT_DEBT or debt == MAX_PRESSURE else debt,
+		sleep_pressure=int(pressure) if integer_mask & _INT_PRESSURE else pressure,
+		fatigue=int(fatigue) if integer_mask & _INT_FATIGUE else fatigue,
 		observed=observed,
 		initialized_at=old.get("initialized_at", now),
 		estimated_until=old.get(
@@ -52,33 +80,33 @@ def advance(self, npc, old, now, ctx, applied_override=None, read=None):
 		last_sleep_end=logs[-1][1] if logs else old.get("last_sleep_end"),
 	)
 	saved = old.get("attendance") or {}
-	if saved.get("day") == self.day and saved.get("policy_version") == 2:
-		att = dict(saved)
-	elif now % 1440 >= 480:
-		att = dict(
-			policy_version=2,
+	if saved.get("day") == self.day and saved.get("policy_version") == POLICY_VERSION:
+		attendance = dict(saved)
+	elif now % DAY >= SCHOOL_START:
+		attendance = dict(
+			policy_version=POLICY_VERSION,
 			day=self.day,
-			attend=bool(o[idx + 6]),
-			arrival=int(o[idx + 7]),
-			planned_arrival=int(o[idx + 8]),
-			reason=_REASONS[int(o[idx + 9])],
-			rested=int(o[idx + 10]),
-			responsibility=resp,
-			chance=o[idx + 11],
+			attend=bool(output[offset + Response.ATTENDS]),
+			arrival=int(output[offset + Response.ARRIVAL]),
+			planned_arrival=int(output[offset + Response.PLANNED_ARRIVAL]),
+			reason=_REASONS[int(output[offset + Response.REASON])],
+			rested=int(output[offset + Response.REST]),
+			responsibility=responsibility,
+			chance=output[offset + Response.CHANCE],
 		)
 	else:
-		att = {}
+		attendance = {}
 	applied = applied_override or old.get("applied") or {}
 	if (
-		att.get("attend")
+		attendance.get("attend")
 		and applied.get("kind") in ("lesson", "school_break", "meal")
-		and applied.get("location") == loc
+		and applied.get("location") == location
 		and self.ar._num(applied.get("until")) > now
-		and (str(loc).startswith("school_class") or loc in ctx["school_locations"])
+		and (str(location).startswith("school_class") or location in ctx["school_locations"])
 	):
-		att.setdefault("arrived_at", now)
-	result["attendance"] = att
-	row[5] += 1
+		attendance.setdefault("arrived_at", now)
+	result["attendance"] = attendance
+	row[Row.PHASE] += 1
 	stats["advance"] += 1
 	return result
 

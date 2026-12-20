@@ -1,24 +1,26 @@
 """Установка Academy Performance для Academy Life 0.983 Win64."""
 
-import os, functools
+import functools
+import os
 
 __path__ = [os.path.dirname(__file__)]
 __package__ = __name__
 from .bridge.batch import Batch
+from .bridge.layout import Response, Row
+from .bridge.library import open_library
 from .diagnostics import stats
 from .hooks import locations, mixed, social, watch
-from .scratch import _local
 from .pipeline.ordered import _ordered
-
-from .bridge.library import open_library
+from .scratch import _local
 
 
 def install(s, folder, threads=None, log=print):
 	"""Устанавливает перехват только после проверки DLL и версии сценариев."""
-	original = s._rnpc_routine_tick_changed_steps
+	store = s
+	original = store._rnpc_routine_tick_changed_steps
 	if getattr(original, "_ap_installed", False):
 		return True
-	ar = s.academy_npc_routines
+	ar = store.academy_npc_routines
 	try:
 		if os.environ.get("ACADEMY_NPC_DISABLE") == "1":
 			return False
@@ -31,11 +33,11 @@ def install(s, folder, threads=None, log=print):
 		log("Academy Performance: using Python: " + str(exc))
 		return False
 
-	runtime = s.academy_distribution_runtime
+	runtime = store.academy_distribution_runtime
 	watch.install(runtime, watched)
 	locations.install(runtime)
-	social.install(s, runtime)
-	mixed.install(s)
+	social.install(store, runtime)
+	mixed.install(store)
 	baseline = ar.advance, ar.decision, ar.next_update
 
 	@functools.wraps(original)
@@ -47,7 +49,7 @@ def install(s, folder, threads=None, log=print):
 		):
 			return (yield from original(roster, now, full_roster))
 		try:
-			batch = Batch(s, dll, roster, now)
+			batch = Batch(store, dll, roster, now)
 		except Exception as exc:
 			stats["errors"] += 1
 			if stats["errors"] == 1:
@@ -59,37 +61,37 @@ def install(s, folder, threads=None, log=print):
 			full_roster
 			and len(batch.rows) == len(roster) == len(runtime._actors)
 			and all(
-				batch.out[row[0] + 43] == 1
-				and type(row[6]) is dict
-				and row[6].get("legacy_home_checked")
-				and "legacy_home_until" not in row[6]
+				batch.out[row[Row.OFFSET] + Response.VALID] == 1
+				and type(row[Row.PREVIOUS]) is dict
+				and row[Row.PREVIOUS].get("legacy_home_checked")
+				and "legacy_home_until" not in row[Row.PREVIOUS]
 				for row in batch.rows.values()
 			)
 		):
 			stats["ordered"] += 1
-			it = _ordered(batch, roster, now)
+			steps_iter = _ordered(batch, roster, now)
 		else:
-			it = original(roster, now, full_roster)
-		return (yield from _resume(it, batch))
+			steps_iter = original(roster, now, full_roster)
+		return (yield from _resume(steps_iter, batch))
 
 	steps._ap_installed = True
-	s._rnpc_routine_tick_changed_steps = steps
+	store._rnpc_routine_tick_changed_steps = steps
 	log("Academy Performance: active, Rayon threads=" + str(count))
 	return True
 
 
-def _resume(it, batch):
+def _resume(steps_iter, batch):
 	# В паузе не оставляем доступ к незавершённому пакету для другого тика.
 	try:
 		while True:
 			_local.active = batch
 			try:
-				item = next(it)
+				item = next(steps_iter)
 			except StopIteration as stop:
 				return stop.value
 			finally:
 				_local.active = None
 			yield item
 	finally:
-		it.close()
+		steps_iter.close()
 		_local.out = batch.out

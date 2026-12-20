@@ -16,7 +16,7 @@ impl Vitals {
 
 		// min/max в Python возвращают целое на границе. Отличаем его от
 		// вещественного значения, которое округлилось до нуля.
-		let integer_mask = u8::from(pressure == 0.0 || pressure == 4320.0)
+		let integer_mask = u8::from(pressure == 0.0 || pressure == super::MAX_PRESSURE)
 			| (u8::from(debt == 0.0) << 1)
 			| (u8::from(fatigue == 0.0 || fatigue == 100.0) << 2);
 

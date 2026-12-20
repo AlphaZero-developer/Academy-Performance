@@ -31,7 +31,7 @@ impl Actor<'_> {
 				continue;
 			}
 
-			for hour in [8, 10, 12, 14] {
+			for hour in super::LESSON_HOURS {
 				let start = day * DAY + hour * 60;
 				let end = start + 60;
 
@@ -42,8 +42,9 @@ impl Actor<'_> {
 				let begin = start.max(attendance.arrival);
 
 				if begin < end
-					&& (self.responsibility >= 70.0 || self.sleep(start, start + 1).is_empty())
-					&& total(&history, begin) as f64 >= self.need * 0.30
+					&& (self.responsibility >= super::WAKE_FOR_CLASS
+						|| self.sleep(start, start + 1).is_empty())
+					&& total(&history, begin) as f64 >= self.need * crate::sleep::MIN_REST_RATIO
 				{
 					exclusions.push((begin, end));
 					history = subtract(history, smallvec::smallvec![(begin, end)]);

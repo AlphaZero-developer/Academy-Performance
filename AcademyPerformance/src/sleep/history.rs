@@ -3,6 +3,9 @@ use super::Vitals;
 use crate::schedule::Actor;
 use crate::time::{merge, subtract, total, Intervals, DAY};
 
+const HISTORY_WINDOW: i64 = 2 * DAY;
+const DETAILED_WINDOW: i64 = 3 * DAY;
+
 pub(crate) struct SleepState {
 	pub logs: Intervals,
 	pub known: bool,
@@ -21,17 +24,17 @@ impl Actor<'_> {
 		let need = self.need;
 		let mut pressure_before = clip(self.pressure);
 		let previous = &self.sleep_log;
-		let mut logs = merge(previous.clone(), now - 2 * DAY, now);
+		let mut logs = merge(previous.clone(), now - HISTORY_WINDOW, now);
 		let mut credited = Intervals::new();
 
 		if now > from && !locked {
 			// Для дней старше трёх суток учитываем средний дефицит сна.
-			if now - from > 3 * DAY {
+			if now - from > DETAILED_WINDOW {
 				let daily = subtract(self.sleep(0, DAY), self.work(0, DAY));
-				let recent = now - 3 * DAY;
+				let recent = now - DETAILED_WINDOW;
 				pressure_before = clip(
 					pressure_before
-						+ (recent - from) as f64 * (need - total(&daily, DAY) as f64) / 1440.0,
+						+ (recent - from) as f64 * (need - total(&daily, DAY) as f64) / DAY as f64,
 				);
 				from = recent;
 			}
@@ -42,15 +45,15 @@ impl Actor<'_> {
 			pressure(pressure_before, from, now, &credited, need, self.precise);
 		let normal = pressure(
 			0.0,
-			now - 2 * DAY,
+			now - HISTORY_WINDOW,
 			now,
-			&self.sleep(now - 2 * DAY, now),
+			&self.sleep(now - HISTORY_WINDOW, now),
 			need,
 			false,
 		);
 
 		logs.extend(credited);
-		logs = merge(logs, now - 2 * DAY, now);
+		logs = merge(logs, now - HISTORY_WINDOW, now);
 
 		let rest = total(&logs, now) as f64;
 		let first = Vitals::calculate(current_pressure, normal, rest, need);

@@ -2,6 +2,7 @@ init 999 python hide:
     import os
     import sys
     import importlib.util
+
     try:
         folder = os.path.join(config.gamedir, "academy_performance")
         spec = importlib.util.spec_from_file_location("ap_npc", os.path.join(folder, "ap_npc.py"))

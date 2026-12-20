@@ -1,6 +1,7 @@
 """Повторная сверка живых позиций после прерываний."""
 
 import functools
+
 from ..scratch import _local
 
 

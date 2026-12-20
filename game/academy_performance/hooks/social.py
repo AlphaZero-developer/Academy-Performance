@@ -1,25 +1,25 @@
 """Парные занятия и совместные выходы сохраняют порядок обращений к RNG."""
 
 import functools
+
 from ..scratch import _local
 
 
-def install(s, runtime):
-	outings = s.rnpc_coordinate_couple_outings
-	bout = s.rnpc_activity_bout_in_progress
+def install(store, runtime):
+	outings = store.rnpc_coordinate_couple_outings
+	bout = store.rnpc_activity_bout_in_progress
 
 	@functools.wraps(outings)
 	def coordinate(roster, rerouted):
-
 		if (
 			getattr(_local, "active", None)
 			and roster is runtime._items
-			and not s.persistent.no_activity
-			and not getattr(s, "academy_group_activity_disabled", False)
+			and not store.persistent.no_activity
+			and not getattr(store, "academy_group_activity_disabled", False)
 			and all(
-				runtime._actors[k].get("romantic_partner") in (False, None, 0, "")
-				for k in rerouted
-				if k in runtime._actors
+				runtime._actors[actor].get("romantic_partner") in (False, None, 0, "")
+				for actor in rerouted
+				if actor in runtime._actors
 			)
 		):
 			return ()
@@ -30,25 +30,25 @@ def install(s, runtime):
 		if (
 			getattr(_local, "active", None)
 			and not npc.get("_group_activity_owned")
-			and not getattr(s, "academy_group_activity_state", {}).get(npc.get("location_npc"))
+			and not getattr(store, "academy_group_activity_state", {}).get(npc.get("location_npc"))
 		):
 			return False
 		return bout(actor, npc)
 
-	s.rnpc_coordinate_couple_outings = coordinate
-	s.rnpc_activity_bout_in_progress = in_progress
+	store.rnpc_coordinate_couple_outings = coordinate
+	store.rnpc_activity_bout_in_progress = in_progress
 
-	release = s._rnpc_routine_release_pair
+	release = store._rnpc_routine_release_pair
 
 	@functools.wraps(release)
 	def release_pair(actor, npc):
 		if not getattr(_local, "active", None):
 			return release(actor, npc)
 		current = npc.get("npc_activity")
-		if (type(current) is int and current == 0) or not s.academy_activity_id(current):
+		if (type(current) is int and current == 0) or not store.academy_activity_id(current):
 			npc["npc_activity"] = 0
 			npc.pop("_group_activity_owned", None)
 			return
 		return release(actor, npc)
 
-	s._rnpc_routine_release_pair = release_pair
+	store._rnpc_routine_release_pair = release_pair

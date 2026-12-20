@@ -1,6 +1,8 @@
 //! Заимствования CPython 3.12 ограничены вызовом PyDLL с удерживаемым GIL.
 use std::ffi::c_void;
 pub(super) type Obj = *mut c_void;
+pub(super) const PY_EQ: i32 = 2;
+
 #[link(name = "libpython3.12", kind = "raw-dylib")]
 extern "C" {
 	pub(super) fn PyObject_Type(obj: Obj) -> Obj;

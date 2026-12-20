@@ -1,8 +1,9 @@
 use crate::time::Intervals;
 
 pub(super) fn clip(value: f64) -> f64 {
-	value.clamp(0.0, 4320.0)
+	value.clamp(0.0, super::MAX_PRESSURE)
 }
+
 /// При пограничных значениях сохраняем округление Python до тысячных.
 pub(super) fn round(value: f64) -> f64 {
 	let scaled = value * 1000.0;
@@ -22,7 +23,7 @@ pub(super) fn pressure(
 	need: f64,
 	precise: bool,
 ) -> f64 {
-	let rate = need / 1440.0;
+	let rate = need / crate::time::DAY as f64;
 	// Для непрерывного движения часов игра округляет каждый промежуточный шаг.
 	if precise && end - cursor <= 60 {
 		for minute in cursor..end {

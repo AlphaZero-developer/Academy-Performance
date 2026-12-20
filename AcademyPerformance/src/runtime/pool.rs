@@ -1,6 +1,7 @@
 use rayon::{ThreadPool, ThreadPoolBuilder};
 use std::sync::OnceLock;
 
+const MAX_THREADS: usize = 12;
 static POOL: OnceLock<ThreadPool> = OnceLock::new();
 
 pub(crate) fn current() -> Option<&'static ThreadPool> {
@@ -9,7 +10,7 @@ pub(crate) fn current() -> Option<&'static ThreadPool> {
 
 /// Первый успешный запуск определяет размер пула до выхода из игры.
 pub(crate) fn initialize(threads: usize) -> usize {
-	if !(1..=12).contains(&threads) {
+	if !(1..=MAX_THREADS).contains(&threads) {
 		return 0;
 	}
 

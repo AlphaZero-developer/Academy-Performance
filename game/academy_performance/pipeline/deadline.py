@@ -1,14 +1,16 @@
 """Совмещает границу расписания с текущими ограничениями игры."""
 
 import math
+
+from ..bridge.layout import Response, Row
 from ..diagnostics import stats
 
 
 def next_update(self, npc, state, now, ctx):
 	row = self.rows[id(npc)]
-	if row[5] < 2:
+	if row[Row.PHASE] < 2:
 		raise ValueError("incomplete")
-	deadline = int(self.out[row[0] + 15])
+	deadline = int(self.out[row[Row.OFFSET] + Response.DEADLINE])
 	applied = state.get("applied")
 	until = applied.get("until", now + 1) if applied else now + 1
 	if until <= now:
@@ -18,17 +20,17 @@ def next_update(self, npc, state, now, ctx):
 			deadline = math.ceil(until)
 		attendance = state["attendance"]
 		arrival = attendance.get("arrival") if attendance.get("attend") else None
-		for v in (
+		for candidate in (
 			state.get("awake_until"),
 			arrival,
 			state.get("capacity_until"),
 			state["observed"]["until"],
 		):
-			if v is not None and v != until and now < v < deadline:
-				deadline = math.ceil(v)
+			if candidate is not None and candidate != until and now < candidate < deadline:
+				deadline = math.ceil(candidate)
 		stats["next_update"] += 1
 		return deadline
-	for v in (
+	for candidate in (
 		until,
 		state.get("awake_until"),
 		state.get("legacy_home_until"),
@@ -39,7 +41,7 @@ def next_update(self, npc, state, now, ctx):
 		ctx.get("group_cooldown"),
 		state["attendance"].get("arrival") if state["attendance"].get("attend") else None,
 	):
-		if v is not None and now < v < deadline:
-			deadline = math.ceil(v)
+		if candidate is not None and now < candidate < deadline:
+			deadline = math.ceil(candidate)
 	stats["next_update"] += 1
 	return deadline

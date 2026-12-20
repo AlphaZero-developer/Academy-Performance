@@ -5,6 +5,10 @@ use crate::time::{is_school_day, DAY};
 
 use super::outcome::{Decision, Kind};
 
+const CLUB_START: i64 = 16 * 60;
+const CLUB_END: i64 = 18 * 60;
+const QUIET_HOURS_END: i64 = 6 * 60;
+
 impl Actor<'_> {
 	/// Приоритеты повторяют decision() игры. Например, урок может прервать сон.
 	pub(super) fn decision(&self, attendance: Attendance, state: &SleepState) -> Decision {
@@ -29,12 +33,12 @@ impl Actor<'_> {
 		let sleeping = sleep.first().is_some_and(|p| p.0 == now);
 		let awake = self.awake_until > now;
 		let school_day = self.student && is_school_day(day);
-		let severe = known && rest < self.need * 0.30;
+		let severe = known && rest < self.need * crate::sleep::MIN_REST_RATIO;
 		let ready = school_day && attendance.attends && now >= attendance.arrival && !severe;
 
 		if ready
-			&& matches!(minute / 60, 8 | 10 | 12 | 14)
-			&& (!sleeping || self.responsibility >= 70.0)
+			&& crate::school::LESSON_HOURS.contains(&(minute / 60))
+			&& (!sleeping || self.responsibility >= crate::school::WAKE_FOR_CLASS)
 			&& self.campus_mask & 1 != 0
 		{
 			return Decision::new(Kind::Lesson, next_hour, 0);
@@ -44,7 +48,8 @@ impl Actor<'_> {
 			return Decision::new(Kind::Sleep, sleep[0].1, 0);
 		}
 
-		if !awake && known && (severe || debt >= self.need * 0.65) {
+		if !awake && known && (severe || debt >= self.need * crate::sleep::RECOVERY_DEBT_RATIO)
+		{
 			return Decision::new(
 				Kind::Recovery,
 				now + (debt * 0.45).clamp(45.0, 180.0) as i64,
@@ -56,32 +61,32 @@ impl Actor<'_> {
 			return Decision::new(Kind::Home, next_hour, 0);
 		}
 
-		if ready && (540..900).contains(&minute) {
+		if ready && (crate::school::FIRST_BREAK..crate::school::END).contains(&minute) {
 			return self.campus_break(base, minute, next_hour);
 		}
 
 		if self.hygiene && !awake {
-			let start = (self.sleep_start - 30).rem_euclid(DAY);
+			let start = (self.sleep_start - super::HYGIENE_LEAD).rem_euclid(DAY);
 
-			if !crate::time::periods(now, now + 1, start, 15).is_empty() {
+			if !crate::time::periods(now, now + 1, start, super::HYGIENE_DURATION).is_empty() {
 				return Decision::new(
 					Kind::Hygiene,
-					now + (start + 15 - minute).rem_euclid(DAY),
+					now + (start + super::HYGIENE_DURATION - minute).rem_euclid(DAY),
 					0,
 				);
 			}
 		}
 
-		if minute < 360 && self.chronotype == 0 {
+		if minute < QUIET_HOURS_END && self.chronotype == 0 {
 			return Decision::new(Kind::QuietHours, next_hour, 0);
 		}
 
 		if school_day
 			&& self.club_open
-			&& (960..1080).contains(&minute)
+			&& (CLUB_START..CLUB_END).contains(&minute)
 			&& self.responsibility >= 65.0
 		{
-			return Decision::new(Kind::Club, base + 1080, 0);
+			return Decision::new(Kind::Club, base + CLUB_END, 0);
 		}
 
 		let meal = base + self.meal_start;

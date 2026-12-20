@@ -42,18 +42,20 @@ $env:ACADEMY_NPC_THREADS = '6'
 на Windows x64, стабильный Rust MSVC и штатную libpython3.12.dll.
 
 ```powershell
+cargo test --manifest-path AcademyPerformance/Cargo.toml --release --locked
 cargo fmt --manifest-path AcademyPerformance/Cargo.toml --check
 cargo clippy --manifest-path AcademyPerformance/Cargo.toml --release --locked -- -D warnings
 cargo build --manifest-path AcademyPerformance/Cargo.toml --release --locked
 Copy-Item AcademyPerformance/target/release/academy_performance.dll game/academy_performance/
 $python = ".\lib\py3-windows-x86_64\python.exe"
-foreach ($test in "fallback","equivalence","suspensions","ordered_suspensions") {
+foreach ($test in "layout","fallback","equivalence","suspensions","ordered_suspensions") {
     & $python -B -S -X utf8 "AcademyPerformance/tests/$test.py"
 }
 ```
 
 ### Что проверяют тесты
 
+- `layout.py` сверяет смещения полей, размеры массивов, ключи Python и коды решений с объявлениями Rust. Запускается без игры.
 - `fallback.py` проверяет отсутствие DLL, несовместимый ABI и повторную установку.
 - `equivalence.py` сравнивает штатный и ускоренный расчёт на 128 NPC за 36 шагов при 1, 2, 4, 6, 8 и 12 потоках. Отдельно проверяет отмену и повторный запуск.
 - `suspensions.py` и `ordered_suspensions.py` сравнивают промежуточные состояния генератора, порядок записей и состояние генератора случайных чисел.

@@ -1,34 +1,45 @@
 //! Проверки протокола и независимости результата от разбиения списка между потоками.
 use super::batch;
+use crate::ffi::layout::{request, response, UNKNOWN_DAY};
 use crate::ffi::{input, Input, Output};
+use crate::time::DAY;
 use rayon::ThreadPoolBuilder;
 
+const NOW: i64 = 8 * DAY + 10 * 60;
+
 fn resident(id: usize) -> Input {
-	let mut row = [0.0; 80];
-	row[0] = id as f64;
-	row[1] = 12060.0;
-	row[5] = 12060.0;
-	row[10] = 12120.0;
-	row[12] = 480.0;
-	row[13] = 1320.0;
-	row[14] = 480.0;
-	row[15] = (id % 101) as f64;
-	row[17] = 1.0;
-	row[18] = -1.0;
-	row[22..27].copy_from_slice(&[750.0, 30.0, 780.0, 30.0, -999999.0]);
-	row[36..41].copy_from_slice(&[31.0, 2.0, 0.0, 3.0, -1.0]);
-	row[43..45].copy_from_slice(&[1.1, 0.75]);
-	row[79] = 1.0;
+	let mut row = [0.0; request::WIDTH];
+	row[request::ACTOR_ID] = id as f64;
+	row[request::UPDATED_AT] = (NOW - 60) as f64;
+	row[request::AWAKE_SINCE] = (NOW - 60) as f64;
+	row[request::OBSERVED_UNTIL] = NOW as f64;
+	row[request::SLEEP_NEED] = 480.0;
+	row[request::SLEEP_START] = 1320.0;
+	row[request::SLEEP_DURATION] = 480.0;
+	row[request::RESPONSIBILITY] = (id % 101) as f64;
+	row[request::STUDENT] = 1.0;
+	row[request::WORK_START] = -1.0;
+	row[request::MEAL_START] = 750.0;
+	row[request::MEAL_DURATION] = 30.0;
+	row[request::CAMPUS_MEAL_START] = 780.0;
+	row[request::CAMPUS_MEAL_DURATION] = 30.0;
+	row[request::ATTENDANCE_DAY] = UNKNOWN_DAY;
+	row[request::CAMPUS_MASK] = 0b11111 as f64;
+	row[request::PLACE_COUNT] = 2.0;
+	row[request::PLACE_MASK] = 0b11 as f64;
+	row[request::BEACH_INDEX] = -1.0;
+	row[request::WEIGHTS..request::WEIGHTS + 2].copy_from_slice(&[1.1, 0.75]);
+	row[request::NATIVE_PACK] = 1.0;
 	row
 }
 
 fn run(rows: &[Input], workers: usize) -> Vec<Output> {
-	let mut out = vec![[0.0; 44]; rows.len()];
+	let mut out = vec![[0.0; response::WIDTH]; rows.len()];
 	let pool = ThreadPoolBuilder::new()
 		.num_threads(workers)
 		.build()
 		.unwrap();
-	pool.install(|| batch::process(rows, &mut out, 12120));
+	pool.install(|| batch::process(rows, &mut out, NOW));
 	out
 }
 
@@ -36,7 +47,7 @@ fn run(rows: &[Input], workers: usize) -> Vec<Output> {
 fn parallel_rows_match_in_order() {
 	let rows: Vec<_> = (1..=400).map(resident).collect();
 	let expected = run(&rows, 1);
-	assert!(expected.iter().all(|row| row[43] == 1.0));
+	assert!(expected.iter().all(|row| row[response::VALID] == 1.0));
 	for count in [2, 4, 6, 8, 12] {
 		assert_eq!(expected, run(&rows, count));
 	}
@@ -44,10 +55,10 @@ fn parallel_rows_match_in_order() {
 
 #[test]
 fn oversized_input_is_rejected_without_truncation() {
-	for field in [37, 42] {
+	for field in [request::PLACE_COUNT, request::SLEEP_COUNT] {
 		let mut row = resident(1);
 		row[field] = 13.0;
-		assert!(input::decode(&row, 12120).is_none());
+		assert!(input::decode(&row, NOW).is_none());
 	}
 }
 
@@ -55,10 +66,13 @@ fn oversized_input_is_rejected_without_truncation() {
 fn stale_output_is_invalidated_per_actor() {
 	let mut rows = [resident(1), resident(2), resident(3)];
 	let mut output = run(&rows, 2);
-	rows[1][12] = f64::NAN;
-	batch::process(&rows, &mut output, 12120);
+	rows[1][request::SLEEP_NEED] = f64::NAN;
+	batch::process(&rows, &mut output, NOW);
 	assert_eq!(
-		output.iter().map(|row| row[43]).collect::<Vec<_>>(),
+		output
+			.iter()
+			.map(|row| row[response::VALID])
+			.collect::<Vec<_>>(),
 		[1.0, 0.0, 1.0]
 	);
 }
@@ -66,11 +80,11 @@ fn stale_output_is_invalidated_per_actor() {
 #[test]
 fn packed_and_direct_weights_match() {
 	let mut packed = resident(2);
-	packed[37] = 3.0;
-	packed[43..46].copy_from_slice(&[1.0, 0.1, 0.1]);
+	packed[request::PLACE_COUNT] = 3.0;
+	packed[request::WEIGHTS..request::WEIGHTS + 3].copy_from_slice(&[1.0, 0.1, 0.1]);
 	let mut direct = packed;
-	direct[79] = 0.0;
-	direct[38] = 1.2;
-	let decode = |row| input::decode(row, 12120).unwrap().weight_sum;
+	direct[request::NATIVE_PACK] = 0.0;
+	direct[request::WEIGHT_SUM] = 1.2;
+	let decode = |row| input::decode(row, NOW).unwrap().weight_sum;
 	assert_eq!(decode(&packed), decode(&direct));
 }

@@ -1,24 +1,24 @@
 """Сначала решения, затем пары, перераспределение мест и публикация."""
 
-from .primary import apply
-from .outings import agree
-from .capacity import redistribute
 from ..bridge.writes import writer
+from ..rules import DAY
+from .capacity import redistribute
+from .outings import agree
+from .primary import apply
 
 
 def _ordered(batch, roster, now):
-
-	s = batch.store
-	runtime = s.academy_distribution_runtime
-	mapping = getattr(s, "dict", dict)
-	school = tuple(s.event_of_location_for_school())
+	store = batch.store
+	runtime = store.academy_distribution_runtime
+	mapping = getattr(store, "dict", dict)
+	school = tuple(store.event_of_location_for_school())
 	contexts = [
 		{
 			"locked": lock,
 			"school_locations": school,
-			"hour": now % 1440 // 60,
+			"hour": now % DAY // 60,
 			"day": batch.day % 7 + 1,
-			"rain": s.is_rain,
+			"rain": store.is_rain,
 			"init_history": False,
 		}
 		for lock in (False, True)
@@ -32,16 +32,18 @@ def _ordered(batch, roster, now):
 			batch, actor, npc, now, contexts, mapping, school, decisions, rerouted, registered
 		)
 		yield None
+
+	# Даже если кто-то уже переехал, обе стадии должны завершиться полностью.
 	changed |= yield from agree(
-		s, runtime, batch, rerouted, touched, decisions, mapping, contexts, now
+		store, runtime, batch, rerouted, touched, decisions, mapping, contexts, now
 	)
 	changed |= yield from redistribute(
-		s, runtime, batch, touched, decisions, mapping, contexts, school, now, registered
+		store, runtime, batch, touched, decisions, mapping, contexts, school, now, registered
 	)
 	if changed:
-		runtime.publish_locations(s.location_dict, touched.items())
-		s.npc_in_location = s.give_all_npc_in_loc(runtime.actors())
-	yield from s.academy_time_runtime.iter_call(
+		runtime.publish_locations(store.location_dict, touched.items())
+		store.npc_in_location = store.give_all_npc_in_loc(runtime.actors())
+	yield from store.academy_time_runtime.iter_call(
 		runtime.finish, runtime.finish_steps, now, list(touched.items()), decisions
 	)
 	return changed

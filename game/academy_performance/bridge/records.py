@@ -4,7 +4,6 @@ import sys
 
 
 def _reader(npc):
-
 	records = sys.modules.get("academy_npc_records")
 	if (
 		records

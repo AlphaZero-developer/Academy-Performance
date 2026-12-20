@@ -4,6 +4,7 @@ init 999 python:
         with open(os.path.join(config.basedir,'qa-results.txt'),'a',encoding='utf8') as fp:
             fp.write(message+'\n')
     ap_test_log('qa init')
+
     def ap_test_load():
         import os
         ap_test_log("AP QA slots " + repr([row[0] for row in renpy.list_saved_games()]))
@@ -12,10 +13,20 @@ init 999 python:
             renpy.load("auto-day")
         else:
             renpy.quit()
+
     def ap_state_digest():
-        import json,hashlib
-        records = [(actor,getattr(store,actor).get('location_npc'),getattr(store,actor).get('activity'),getattr(store,actor).get('_routine_state'),getattr(store,actor).get('npc_activity'),getattr(store,actor).get('is_sleeping'),getattr(store,actor).get('_routine_fatigue')) for actor in renpy.session['qa_names']]
-        return hashlib.sha256(json.dumps(records,sort_keys=True,ensure_ascii=True,default=str).encode()).hexdigest()
+        import hashlib, json
+        fields = (
+            "location_npc", "activity", "_routine_state",
+            "npc_activity", "is_sleeping", "_routine_fatigue",
+        )
+        records = [
+            (actor, *(getattr(store, actor).get(field) for field in fields))
+            for actor in renpy.session["qa_names"]
+        ]
+        payload = json.dumps(records, sort_keys=True, ensure_ascii=True, default=str)
+        return hashlib.sha256(payload.encode()).hexdigest()
+
     def ap_run_hour():
         renpy.random.reset()
         renpy.random.seed(123456)
@@ -23,6 +34,7 @@ init 999 python:
         with academy_time_runtime.normalized_clock(store):
             rnpc_routine_tick()
         store.minute -= 60
+
     def ap_after_load():
         if renpy.session.get('qa_reload'):
             ap_test_log('qa reload '+repr((ap_state_digest(),renpy.session.get('qa_post'))))
@@ -39,7 +51,7 @@ label ap_qa_begin:
     $ ap_run_hour()
     $ renpy.session['qa_post'] = ap_state_digest()
     $ ap_test_log('qa post '+renpy.session['qa_post'])
-    $ renpy.rollback(force=True,checkpoints=1,greedy=False,label='ap_qa_back')
+    $ renpy.rollback(force=True, checkpoints=1, greedy=False, label='ap_qa_back')
     $ renpy.quit()
 
 label ap_qa_back:
@@ -52,4 +64,3 @@ label ap_qa_back:
     $ renpy.session['qa_reload'] = True
     $ renpy.load('apqa-test')
     $ renpy.quit()
-
