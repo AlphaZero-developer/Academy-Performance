@@ -1,0 +1,55 @@
+init 999 python:
+    def ap_test_log(message):
+        import os
+        with open(os.path.join(config.basedir,'qa-results.txt'),'a',encoding='utf8') as fp:
+            fp.write(message+'\n')
+    ap_test_log('qa init')
+    def ap_test_load():
+        import os
+        ap_test_log("AP QA slots " + repr([row[0] for row in renpy.list_saved_games()]))
+        ap_test_log('loader '+repr((config.savedir,renpy.can_load('auto-day'))))
+        if renpy.can_load('auto-day'):
+            renpy.load("auto-day")
+        else:
+            renpy.quit()
+    def ap_state_digest():
+        import json,hashlib
+        records = [(actor,getattr(store,actor).get('location_npc'),getattr(store,actor).get('activity'),getattr(store,actor).get('_routine_state'),getattr(store,actor).get('npc_activity'),getattr(store,actor).get('is_sleeping'),getattr(store,actor).get('_routine_fatigue')) for actor in renpy.session['qa_names']]
+        return hashlib.sha256(json.dumps(records,sort_keys=True,ensure_ascii=True,default=str).encode()).hexdigest()
+    def ap_run_hour():
+        renpy.random.reset()
+        renpy.random.seed(123456)
+        store.minute += 60
+        with academy_time_runtime.normalized_clock(store):
+            rnpc_routine_tick()
+        store.minute -= 60
+    def ap_after_load():
+        if renpy.session.get('qa_reload'):
+            ap_test_log('qa reload '+repr((ap_state_digest(),renpy.session.get('qa_post'))))
+            renpy.quit()
+        renpy.jump('ap_qa_begin')
+    config.start_callbacks.append(ap_test_load)
+    config.after_load_callbacks.append(ap_after_load)
+
+label ap_qa_begin:
+    $ renpy.session['qa_names'] = tuple(actor for actor,npc in academy_distribution_runtime.actors())
+    $ renpy.session['qa_pre'] = ap_state_digest()
+    $ ap_test_log('qa pre '+renpy.session['qa_pre'])
+    $ renpy.checkpoint()
+    $ ap_run_hour()
+    $ renpy.session['qa_post'] = ap_state_digest()
+    $ ap_test_log('qa post '+renpy.session['qa_post'])
+    $ renpy.rollback(force=True,checkpoints=1,greedy=False,label='ap_qa_back')
+    $ renpy.quit()
+
+label ap_qa_back:
+    $ ap_test_log('qa rollback '+repr((ap_state_digest(),renpy.session['qa_pre'])))
+    $ ap_run_hour()
+    $ ap_test_log('qa replay '+repr((ap_state_digest(),renpy.session['qa_post'])))
+    $ renpy.pause(0.05, hard=True)
+    $ renpy.retain_after_load()
+    $ renpy.save('apqa-test')
+    $ renpy.session['qa_reload'] = True
+    $ renpy.load('apqa-test')
+    $ renpy.quit()
+

@@ -1,0 +1,13 @@
+[package]
+name = "academy_performance"
+version = "0.1.0"
+edition = "2021"
+[lib]
+crate-type = ["cdylib"]
+[dependencies]
+rayon = "1.11"
+blake2 = "0.10"
+smallvec = "1"
+[profile.release]
+lto = "thin"
+codegen-units = 1

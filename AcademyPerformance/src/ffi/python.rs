@@ -1,0 +1,42 @@
+//! Заимствования CPython 3.12 ограничены вызовом PyDLL с удерживаемым GIL.
+use std::ffi::c_void;
+pub(super) type Obj = *mut c_void;
+#[link(name = "libpython3.12", kind = "raw-dylib")]
+extern "C" {
+	pub(super) fn PyObject_Type(obj: Obj) -> Obj;
+	pub(super) fn Py_DecRef(obj: Obj);
+	pub(super) fn PyLong_FromVoidPtr(ptr: Obj) -> Obj;
+	pub(super) fn PyDict_Next(
+		dict: Obj,
+		pos: *mut isize,
+		key: *mut Obj,
+		value: *mut Obj,
+	) -> i32;
+	pub(super) fn PyWeakref_GetObject(obj: Obj) -> Obj;
+	pub(super) fn PyObject_RichCompareBool(a: Obj, b: Obj, op: i32) -> i32;
+	pub(super) fn PyUnicode_Compare(a: Obj, b: Obj) -> i32;
+	pub(super) fn PyDict_GetItem(d: Obj, k: Obj) -> Obj;
+	pub(super) fn PyList_GetItem(seq: Obj, i: isize) -> Obj;
+	pub(super) fn PyList_Size(seq: Obj) -> isize;
+	pub(super) fn PyTuple_GetItem(seq: Obj, i: isize) -> Obj;
+	pub(super) fn PyTuple_Size(seq: Obj) -> isize;
+	pub(super) fn PyFloat_AsDouble(o: Obj) -> f64;
+	pub(super) fn PyObject_IsTrue(o: Obj) -> i32;
+	pub(super) fn PySet_Contains(set: Obj, key: Obj) -> i32;
+	pub(super) fn PyErr_Occurred() -> Obj;
+	pub(super) fn PyErr_Clear();
+}
+/// # Safety
+/// Под GIL передаётся живой объект Python либо NULL для отсутствующего поля.
+pub(super) unsafe fn truth(o: Obj) -> bool {
+	!o.is_null() && PyObject_IsTrue(o) > 0
+}
+/// # Safety
+/// Объект заимствован до конца вызова под GIL. Ошибку преобразования проверяет пакет.
+pub(super) unsafe fn num(o: Obj) -> Option<f64> {
+	if o.is_null() {
+		return None;
+	}
+	let d = PyFloat_AsDouble(o);
+	d.is_finite().then_some(d)
+}
