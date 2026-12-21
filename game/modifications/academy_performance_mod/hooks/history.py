@@ -4,7 +4,7 @@ import copy
 import functools
 
 from .. import diagnostics
-from . import history_candidates, history_check, history_updates, replace
+from . import history_candidates, history_check, history_updates, replace, save_frames
 from .history_fields import defaults as _appearance_defaults
 
 
@@ -38,7 +38,7 @@ def _remember_complete(snapshot, value, source, root):
 		snapshot.restored[identity] = value, original, None
 
 
-def _complete_pair(snapshot, value, source, records, mapping):
+def _complete_pair(snapshot, value, source, records, mapping, keys):
 	child = dict.get(value, "appearance")
 	fields = source.get("appearance")
 	if (
@@ -46,8 +46,8 @@ def _complete_pair(snapshot, value, source, records, mapping):
 		or type(fields) is not dict
 		or value is child
 		or records._page(child) is not None
-		or any(type(key) is not str for key in dict.__iter__(value))
-		or any(type(key) is not str for key in dict.__iter__(child))
+		or not keys(value)
+		or not keys(child)
 		or not dict.keys(source) <= dict.keys(value)
 		or not dict.keys(fields) <= dict.keys(child)
 	):
@@ -60,7 +60,7 @@ def _complete_pair(snapshot, value, source, records, mapping):
 	return True
 
 
-def _expand_pages(original, records, mapping):
+def _expand_pages(original, records, mapping, keys=history_check.string_keys):
 	@functools.wraps(original)
 	def fill(snapshot, value, source, root=False, remember=True, seen=None):
 		# У пустого состояния внешности нет своих полей. Для строковых
@@ -72,7 +72,7 @@ def _expand_pages(original, records, mapping):
 			and type(value) is dict
 			and not value
 			and type(source) is dict
-			and all(type(key) is str for key in source)
+			and keys(source)
 		):
 			value.update(source)
 			return
@@ -101,7 +101,7 @@ def _expand_pages(original, records, mapping):
 			and seen is None
 			and type(source) is _CompleteRecord
 			and type(value) is mapping
-			and _complete_pair(snapshot, value, source, records, mapping)
+			and _complete_pair(snapshot, value, source, records, mapping, keys)
 		):
 			return
 
@@ -151,7 +151,7 @@ def _indexed_restore(original):
 	return restore
 
 
-def install(api, cleanup, saves, records):
+def install(api, cleanup, saves, records, inspect=None, native_keys=None):
 	"""Ограничивает копирование в одном месте подготовки переносимого снимка."""
 	snapshot = saves._PortableNpcSnapshot
 	if saves.copy is not copy or records is None:
@@ -168,6 +168,12 @@ def install(api, cleanup, saves, records):
 		return
 
 	mapping = api.revertable.RevertableDict
+	reader = history_candidates.HistoryFields(inspect) if inspect is not None else None
+
+	def keys(value):
+		if native_keys is None:
+			return history_check.string_keys(value)
+		return native_keys(value, str) == 1
 
 	def source(instance, value):
 		appearance = value.get("appearance")
@@ -201,12 +207,16 @@ def install(api, cleanup, saves, records):
 	def prepare(instance):
 		original = instance.renpy.store._npc_needs_restore
 		needs_restore = history_check.select(original, mapping, records)
-		batch = collect(instance, saves, needs_restore)
+		check = needs_restore if needs_restore is history_check.needs_restore else None
+		active = reader if check is not None else None
+		batch = collect(instance, saves, needs_restore, active, keys)
 		if batch is None:
 			return
 
 		candidates, old, states = batch
-		for value in candidates:
+		for index, value in enumerate(candidates):
+			if index % 32 == 0:
+				save_frames.checkpoint()
 			if needs_restore(value):
 				fields = instance.source(value)
 			elif id(value.get("appearance")) in old:
@@ -216,11 +226,18 @@ def install(api, cleanup, saves, records):
 			if isinstance(fields, dict) and not needs_restore(fields):
 				instance.fill(value, fields, root=True)
 
-		update(instance, saves, states)
+		save_frames.checkpoint()
+		update(instance, saves, states, check, keys, active)
+		save_frames.checkpoint()
 
 	replace(cleanup, snapshot, "prepare", prepare)
-	replace(cleanup, snapshot, "fill", _expand_pages(snapshot.fill, records, mapping))
-	restore = diagnostics.measure_ui(
-		api.write_log, "history restore", _indexed_restore(snapshot.restore)
-	)
+	replace(cleanup, snapshot, "fill", _expand_pages(snapshot.fill, records, mapping, keys))
+	indexed = _indexed_restore(snapshot.restore)
+
+	def finish(instance):
+		result = indexed(instance)
+		save_frames.checkpoint()
+		return result
+
+	restore = diagnostics.measure_ui(api.write_log, "history restore", finish)
 	replace(cleanup, snapshot, "restore", restore)

@@ -1,7 +1,7 @@
 //! ABI 5. Смещения заданы в элементах f64, а не в байтах.
 //! Проверьте соответствие bridge/layout.py командой python AcademyPerformance/tests/layout.py.
 
-pub(crate) const ABI_VERSION: i32 = 8;
+pub(crate) const ABI_VERSION: i32 = 12;
 pub(crate) const MAX_ROWS: usize = 1_000_000;
 pub(crate) const MAX_SLEEP_INTERVALS: usize = 12;
 pub(crate) const MAX_PLACES: usize = 12;

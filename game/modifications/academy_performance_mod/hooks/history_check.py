@@ -55,7 +55,12 @@ def needs_restore(npc):
 	return "type_body_in_male" not in appearance
 
 
-def previous(owner, fields, check, pages, mapping):
+def string_keys(value):
+	"""Проверяет физические ключи словаря без вызова переопределённого итератора."""
+	return all(type(key) is str for key in dict.__iter__(value))
+
+
+def previous(owner, fields, check, pages, mapping, keys=string_keys):
 	"""Подставляет историческую внешность только во временную анкету."""
 	if type(owner) is mapping:
 		# У чтения страницы есть побочный эффект в LRU. Для неизвестных
@@ -63,7 +68,7 @@ def previous(owner, fields, check, pages, mapping):
 		if (
 			check is needs_restore
 			and pages._page(owner) is None
-			and all(type(key) is str for key in dict.__iter__(owner))
+			and keys(owner)
 		):
 			return {
 				"i": dict.get(owner, "i"),

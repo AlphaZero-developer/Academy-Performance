@@ -1,4 +1,5 @@
 //! Отбор потомков при обходе истории. Объекты Python не покидают поток игры.
+mod freeze;
 mod reachable;
 mod scan;
 
@@ -46,13 +47,134 @@ struct Leaves {
 	scalars: [Obj; 7],
 }
 
+/// Возвращает 2 при совпадении схемы, 1 для новых строковых полей без id_npc,
+/// 0 для полного разбора в Python. Ничего не меняет в журнале.
+///
 /// # Safety
-/// Под GIL объект удерживается исходным контейнером. Сам объект удерживает
-/// свой тип, поэтому дополнительную ссылку от PyObject_Type отпускаем сразу.
+/// PyDLL держит GIL и заимствованные ссылки до возврата. Аргументы
+/// являются точным tuple пар, точной строкой и tuple ранее проверенных
+/// строковых ключей без record_key. Пары принадлежат кортежу.
+/// Сравнение встроенных строк не вызывает обработчики игрового кода.
+#[no_mangle]
+pub unsafe extern "C" fn ap_history_fields(rows: Obj, record_key: Obj, keys: Obj) -> i32 {
+	let pair_type = class(rows);
+	let string_type = class(record_key);
+	let count = PyTuple_Size(rows);
+	let mut matches = count > 0 && PyTuple_Size(keys) == count;
+	// Оба массива принадлежат неизменяемым tuple в CPython 3.12 x64.
+	// Доступ к keys возможен только при совпадении размеров.
+	let rows = rows.cast::<TupleHeader>().add(1).cast::<Obj>();
+	let keys = keys.cast::<TupleHeader>().add(1).cast::<Obj>();
+	for index in 0..count {
+		let pair = *rows.offset(index);
+		let Some([key, _]) = pair_items(pair, pair_type) else {
+			return 0;
+		};
+		if matches && key == *keys.offset(index) {
+			continue;
+		}
+		matches = false;
+		if class(key) != string_type || PyUnicode_Compare(key, record_key) == 0 {
+			return 0;
+		}
+	}
+	if matches {
+		2
+	} else {
+		1
+	}
+}
+
+// Заголовок PyObject в обычной сборке CPython 3.12 x64 без Py_TRACE_REFS.
+// Для миллионов проверок при обходе журнала достаточно заимствованного типа.
+#[repr(C)]
+struct ObjectHeader {
+	refcount: isize,
+	kind: Obj,
+}
+
+#[repr(C)]
+struct TupleHeader {
+	object: ObjectHeader,
+	size: isize,
+}
+
+#[repr(C)]
+struct ListHeader {
+	header: TupleHeader,
+	items: *const Obj,
+	allocated: isize,
+}
+
+/// # Safety
+/// Под GIL source является tuple либо list со стандартным префиксом
+/// CPython 3.12 x64. Мост проверяет размеры. До конца чтения владелец
+/// удерживает контейнер и не меняет его длину. У пустого списка указатель
+/// может быть NULL, поэтому разыменование допустимо только в пределах длины.
+#[inline]
+unsafe fn elements(source: Obj, tuple: bool) -> (*const Obj, isize) {
+	let header = source.cast::<TupleHeader>();
+	let items = if tuple {
+		header.add(1).cast::<Obj>().cast_const()
+	} else {
+		(*source.cast::<ListHeader>()).items
+	};
+	(items, (*header).size)
+}
+
+/// # Safety
+/// Под GIL value удерживается владельцем, exact является типом tuple.
+/// Размер заголовка и шаг массива проверяет мост для CPython 3.12 x64.
+/// Только после проверки длины читаем два заимствованных указателя,
+/// действительных до освобождения кортежа.
+#[inline]
+unsafe fn pair_items(value: Obj, exact: Obj) -> Option<[Obj; 2]> {
+	let header = value.cast::<TupleHeader>();
+	if class(value) != exact || (*header).size != 2 {
+		return None;
+	}
+	Some(header.add(1).cast::<[Obj; 2]>().read())
+}
+
+/// # Safety
+/// Ненулевой объект CPython 3.12 удерживается исходным контейнером под GIL.
+/// Как у Py_TYPE, тип заимствован только до освобождения владельца. Разметку
+/// заголовка проверяет мост до подключения функций обхода.
+#[inline]
 unsafe fn class(value: Obj) -> Obj {
-	let kind = PyObject_Type(value);
-	Py_DecRef(kind);
-	kind
+	(*value.cast::<ObjectHeader>()).kind
+}
+
+/// Разделяет частные пары журнала на ключи и значения для восстановления
+/// через list(zip(...)). Возвращает 1 при успехе, 0 для обычной сериализации,
+/// -1 при ошибке CPython. При отказе оба выходных списка отбрасываются.
+///
+/// # Safety
+/// Под GIL rows является точным списком, keys и values отдельными пустыми
+/// списками, pair_type и key_type точными типами tuple и str. Все аргументы
+/// заимствованы на время вызова PyDLL. PyList_Append удерживает свои ссылки.
+/// Пары с другими владельцами требуют сохранения идентичности через memo.
+#[no_mangle]
+pub unsafe extern "C" fn ap_history_columns(
+	rows: Obj,
+	keys: Obj,
+	values: Obj,
+	pair_type: Obj,
+	key_type: Obj,
+) -> i32 {
+	for i in 0..PyList_Size(rows) {
+		let pair = PyList_GetItem(rows, i);
+		let Some([key, value]) = pair_items(pair, pair_type) else {
+			return 0;
+		};
+		if (*pair.cast::<ObjectHeader>()).refcount != 1 || class(key) != key_type {
+			return 0;
+		}
+		if PyList_Append(keys, key) < 0 || PyList_Append(values, value) < 0 {
+			return -1;
+		}
+	}
+	1
 }
 
 impl Leaves {
@@ -60,17 +182,9 @@ impl Leaves {
 	/// Под GIL читаем точный tuple либо список со штатной итерацией.
 	/// source и отдельный рабочий список удерживаются вызывающей стороной.
 	unsafe fn sequence(&self, source: Obj, pending: Obj, tuple: bool) -> i32 {
-		let len = if tuple {
-			PyTuple_Size(source)
-		} else {
-			PyList_Size(source)
-		};
+		let (items, len) = elements(source, tuple);
 		for index in 0..len {
-			let child = if tuple {
-				PyTuple_GetItem(source, index)
-			} else {
-				PyList_GetItem(source, index)
-			};
+			let child = *items.offset(index);
 			if !self.push(pending, child) {
 				return -1;
 			}
@@ -100,17 +214,51 @@ impl Leaves {
 		if kind != self.pair_type {
 			return self.scalars.contains(&kind);
 		}
-		PyTuple_Size(value) == 2
-			&& self.scalars.contains(&class(PyTuple_GetItem(value, 0)))
-			&& self.scalars.contains(&class(PyTuple_GetItem(value, 1)))
+		let Some([key, item]) = pair_items(value, self.pair_type) else {
+			return false;
+		};
+		self.scalars.contains(&class(key)) && self.scalars.contains(&class(item))
 	}
 
 	/// # Safety
-	/// pending является отдельным списком под GIL. При добавлении Python
-	/// самостоятельно удерживает элемент. Ошибку передаём вызывающей PyDLL.
-	unsafe fn push(&self, pending: Obj, value: Obj) -> bool {
-		self.terminal(value) || PyList_Append(pending, value) == 0
+	/// Значение и возможная пара принадлежат контейнеру под GIL.
+	/// Заимствованная ссылка действительна до изменения этого контейнера.
+	unsafe fn child(&self, value: Obj) -> Option<Obj> {
+		// В журнале ключ пары обычно строка. Единственная возможная
+		// ветвь обхода находится в значении. Сам кортеж неизменяем
+		// и не участвует в аудите изменяемых контейнеров.
+		let next = match pair_items(value, self.pair_type) {
+			Some([key, item]) if self.scalars.contains(&class(key)) => item,
+			_ => value,
+		};
+		(!self.scalars.contains(&class(next))).then_some(next)
 	}
+
+	/// # Safety
+	/// pending является отдельным списком под GIL и удерживает добавленную ссылку.
+	unsafe fn push(&self, pending: Obj, value: Obj) -> bool {
+		match self.child(value) {
+			Some(item) => PyList_Append(pending, item) == 0,
+			None => true,
+		}
+	}
+}
+
+/// Возвращает 1 для словаря только с точными строковыми ключами, иначе 0.
+///
+/// # Safety
+/// Под GIL PyDLL удерживает словарь либо его проверенный подкласс и тип str.
+/// Ключ заимствован до следующего шага. Пользовательский Python не вызывается.
+#[no_mangle]
+pub unsafe extern "C" fn ap_history_string_keys(value: Obj, string: Obj) -> i32 {
+	let mut pos = 0;
+	let mut key = null_mut();
+	while PyDict_Next(value, &mut pos, &mut key, null_mut()) != 0 {
+		if class(key) != string {
+			return 0;
+		}
+	}
+	1
 }
 
 /// Добавляет потенциальные ссылки на анкеты в порядке исходного контейнера.

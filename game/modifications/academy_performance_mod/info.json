@@ -1,6 +1,6 @@
 {
   "name": "Academy Performance",
-  "version": "0.1.8",
+  "version": "0.1.9",
   "description": {
     "ru": "Ускоряет подготовку графики интерфейса, пропуск времени и выбор NPC для событий. Улучшает отклик окна после Alt+Tab. Включение и отключение действуют сразу. Перед удалением выключите мод и перезапустите игру. Academy Life 0.983, Windows x64.",
     "eng": "Speeds up UI image preparation, time skips and NPC selection for events. Improves window responsiveness after Alt+Tab. Changes take effect immediately. Disable and restart before uninstalling. Academy Life 0.983, Windows x64."

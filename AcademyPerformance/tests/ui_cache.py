@@ -2,6 +2,8 @@
 
 import functools
 import gc
+import io
+import pickle
 import sys
 import tempfile
 import weakref
@@ -21,7 +23,8 @@ import academy_sprite_crops as crops
 import academy_sprite_effects as effects
 import academy_ui_lists as lists
 from ap_npc import diagnostics
-from ap_npc.hooks import assets, attributes, choice, interface, motion, sprites, replace
+from ap_npc.hooks import assets, attributes, choice, dialogue, interface, motion, serialization
+from ap_npc.hooks import replace, sprites
 
 
 def test_stats():
@@ -243,6 +246,321 @@ def test_motion():
 	assert delay(effects.spinner) == 1 / 60
 
 
+def test_dialogue():
+	pending = []
+	callbacks = []
+	cache = NS(keep_preloading=True, preload_image=pending.append)
+	im = NS(cache=cache, FactorScale=lambda path, scale: (path, scale))
+	config = NS(predict_callbacks=callbacks, optimize_texture_bounds=True)
+	store = NS(npc_id="npc1", hour=15, persistent=NS(shadow_from_RNPCs=True))
+	api = NS(
+		config=config, display=NS(im=im), store=store, write_log=print,
+		get_screen=lambda name: None,
+	)
+	loading = NS(
+		_active_view=None, _active_owner="npc1", _ROOTS=("character/npc/",),
+		_world_present=lambda: True,
+		_active_sources=("character/npc/a", "character/npc/b", "other"),
+		_active_missing={"character/npc/b"},
+		shadow_predictions=lambda paths, images, hour, ground: [(tuple(paths), hour, ground)],
+	)
+	with ExitStack() as cleanup:
+		dialogue.install(api, cleanup, loading, NS(_candidate=lambda image: image))
+		callbacks[0]()
+		assert not pending
+		store.in_interface_ = "rnpcs_in_interface_"
+		callbacks[0]()
+		assert pending == [(path, 0.5) for path in dialogue._BUTTON]
+		pending.clear()
+		store.in_interface_ = None
+		loading._active_view = "card"
+		callbacks[0]()
+		assert pending == [(path, 0.5) for path in dialogue._BUTTON] + [
+			(("character/npc/a",), 15, True)
+		]
+		pending.clear()
+		store.npc_id = "npc2"
+		callbacks[0]()
+		assert len(pending) == 3
+		cache.keep_preloading = False
+		callbacks[0]()
+		assert len(pending) == 3
+	assert not callbacks
+
+
+class HistoryDict(dict):
+	def __reduce_ex__(self, protocol):
+		if hasattr(self, "page"):
+			return type(self), (), None, None, iter(self.page.items())
+		return object.__reduce_ex__(self, protocol)
+
+
+class HistoryList(list):
+	pass
+
+
+def test_serialization():
+	from contextvars import ContextVar
+	from ap_npc.hooks.frozen import PendingRecord
+
+	api = NS(revertable=NS(RevertableDict=HistoryDict, RevertableList=HistoryList))
+	api.config = NS(manage_gc=True)
+	records = NS(
+		_reduce=HistoryDict.__reduce_ex__, _page=lambda item: getattr(item, "page", None),
+		_originals={"items": dict.items, "__reduce_ex__": object.__reduce_ex__},
+		_snapshot_items_view=HistoryDict.items,
+	)
+	page = HistoryDict()
+	page.page = {"field": 0}
+	row = HistoryDict(empty=None, page=page)
+	items = HistoryList([row, row, page])
+	row["cycle"] = items
+	items.extra = row
+	row.extra = items
+
+	table = serialization.reducers(api, records)
+	assert table is not None
+	output = io.BytesIO()
+	serialization.dump(items, output, table)
+	assert output.getvalue() == pickle.dumps(items, protocol=pickle.HIGHEST_PROTOCOL)
+	loaded = pickle.loads(output.getvalue())
+	assert loaded[0] is loaded[1] is loaded.extra
+	assert loaded[0]["cycle"] is loaded[0].extra is loaded
+	assert loaded[2] == {"field": 0} and loaded[2] is loaded[0]["page"]
+
+	def original(data, stream, highest=False):
+		return "fallback"
+
+	api.loadsave = NS(dump=original)
+	api.game = NS(log=items)
+	api.write_log = print
+	codec = NS(pickle=pickle, dump=original, PROTOCOL=5)
+	data = ({}, items)
+	with ExitStack() as cleanup:
+		prepare = serialization.install(
+			api, cleanup, records, codec, lambda stream: api.loadsave.dump(data, stream)
+		)
+		assert api.loadsave.dump(data, io.BytesIO()) == "fallback"
+		stream = io.BytesIO()
+		prepare(stream)
+		assert stream.getvalue() == pickle.dumps(data, protocol=5)
+		records._originals["items"] = None
+		assert prepare(io.BytesIO()) == "fallback"
+	assert api.loadsave.dump is original
+
+	def record():
+		stream = io.BytesIO()
+		api.loadsave.dump(data, stream)
+		return NS(log=stream.getvalue())
+
+	with ExitStack() as cleanup:
+		records._originals["items"] = dict.items
+		active = ContextVar("test_auto", default=None)
+		available = False
+
+		def capture(value):
+			assert value is data
+			return ("copy",) if available else None
+
+		shown = []
+
+		def frames(prepare, pause_gc):
+			shown.append(prepare)
+			return prepare()
+
+		prepare = serialization.install(
+			api, cleanup, records, codec, record, background=(active, capture), frames=frames
+		)
+		token = active.set([])
+		try:
+			expected_log = pickle.dumps(data, protocol=5)
+			assert prepare().log == expected_log
+			available = True
+			task = prepare()
+			assert isinstance(task, PendingRecord)
+			assert task.graph == ("copy",) and task.record.log == b""
+		finally:
+			active.reset(token)
+		assert prepare().log == expected_log
+		assert shown == [record, record]
+
+	def fail():
+		assert gc.isenabled() == expected
+		raise OSError("snapshot")
+
+	with ExitStack() as cleanup:
+		cleanup.callback(gc.enable if gc.isenabled() else gc.disable)
+		prepare = serialization.install(api, cleanup, records, codec, fail)
+		for managed, enabled in ((True, True), (True, False), (False, True)):
+			api.config.manage_gc = managed
+			if enabled:
+				gc.enable()
+			else:
+				gc.disable()
+			expected = enabled and not managed
+			try:
+				prepare()
+			except OSError:
+				assert gc.isenabled() == enabled
+				assert api.loadsave.dump(data, io.BytesIO()) == "fallback"
+			else:
+				raise AssertionError("snapshot exception missing")
+
+
+def test_sleep_choice():
+	from ap_npc.hooks import events
+
+	draws = []
+
+	def choose(items):
+		draws.append(tuple(items))
+		return items[0]
+
+	class Retry(dict):
+		attempts = 0
+
+		def get(self, key, default):
+			self.attempts += 1
+			if self.attempts == 1:
+				raise KeyError(key)
+			return super().get(key, default)
+
+	store = NS(
+		npc1={}, npc2={"pregnancy_event": None}, npc3=Retry(pregnancy_event=1),
+		npc4={"pregnancy_event": True}, guest={"pregnancy_event": 1},
+		list=list, renpy=NS(random=NS(choice=choose)),
+		all_npc_list=lambda: ["npc2", "npc7", "npc3", "guest", "npc4", "npc1"],
+	)
+	store.eval = lambda expr: eval(expr, vars(store))
+	assert events._select(store, None, events._SLEEP) == "npc3"
+	assert draws == [("npc3", "guest", "npc4")] and store.npc3.attempts == 2
+	store.npc3, store.guest, store.npc4 = {}, {}, {}
+	assert events._select(store, None, events._SLEEP) == "npc1"
+	assert draws[-1] == ("npc1",)
+
+
+def test_sleep():
+	from ap_npc.hooks import sleep
+
+	class Session:
+		applied = 19
+
+		def progress(self, now=None):
+			return 480
+
+		def commit(self, complete=False, now=None):
+			self.applied = self.progress() if complete else self.applied + 1
+			return self.applied
+
+	class Widget:
+		session = Session()
+
+		def render(self, fail=False):
+			if fail:
+				raise RuntimeError()
+			return self.session.progress()
+
+	api = NS(write_log=print)
+	widget = Widget()
+	session = widget.session
+	original = Session.commit
+	runtime = sys.modules[__name__]
+	with ExitStack() as cleanup:
+		for name, value in (("SleepSession", Session), ("SleepProgress", Widget)):
+			setattr(runtime, name, value)
+			cleanup.callback(delattr, runtime, name)
+		sleep.install(api, cleanup, runtime)
+		assert widget.render() == 19 and session.progress() == 480
+		assert session.commit() == 20 and widget.render() == 20
+		try:
+			widget.render(fail=True)
+		except RuntimeError:
+			assert session.progress() == 480
+		else:
+			raise AssertionError("render exception missing")
+		assert session.commit(complete=True) == 480 and widget.render() == 480
+	assert Session.commit is original
+	session.applied = 1
+	assert widget.render() == 480
+
+
+def test_save_frames():
+	from ap_npc.hooks import save_frames
+
+	now = 0.0
+	draws = []
+	messages = []
+	interface = NS(frame_time=42, surftree=object(), fullscreen_video=False)
+	view = NS(live_count=1, render=lambda *args: interface.frame_time)
+	presentation = NS(
+		_view=None, _root=object(), _pending=[], _pending_scrolls=[],
+		capture=lambda api, tree: view, release=lambda view: None,
+	)
+	runtime = NS(active=lambda: False, _can_yield=lambda: True)
+	display = NS(
+		core=NS(get_time=lambda: now, pygame=NS(event=NS(pump=lambda: None))),
+		draw=NS(draw_screen=draws.append), render=NS(check_redraws=lambda: False),
+	)
+	api = NS(
+		game=NS(interface=interface), display=display, write_log=messages.append,
+		config=NS(screen_width=1280, screen_height=720),
+	)
+
+	def prepare():
+		nonlocal now
+		save_frames.checkpoint()
+		now += 0.05
+		save_frames.checkpoint()
+		save_frames.checkpoint()
+		assert interface.frame_time == 42
+		return "record"
+
+	with ExitStack() as cleanup:
+		replace(cleanup, save_frames, "time", NS(perf_counter=lambda: now))
+		cleanup.callback(setattr, diagnostics, "_last", diagnostics._last)
+		diagnostics._last = 0.0
+		replace(cleanup, diagnostics, "_seen", set())
+		replace(cleanup, diagnostics, "_repeats", diagnostics.Counter())
+		replace(cleanup, diagnostics, "_enabled", True)
+		run = save_frames.build(api, presentation, runtime)
+		assert run(prepare, False) == "record" and draws == [0.05]
+		presentation._pending.append("queued")
+		assert run(prepare, False) == "record" and len(draws) == 1
+		presentation._pending.clear()
+		view.live_count = 0
+		assert run(prepare, False) == "record" and len(draws) == 1
+		view.live_count = 1
+		interface.fullscreen_video = True
+		assert run(prepare, False) == "record" and len(draws) == 1
+		interface.fullscreen_video = False
+
+		def fail(frame):
+			raise RuntimeError("private")
+
+		display.draw.draw_screen = fail
+		assert run(prepare, False) == "record"
+		assert "RuntimeError" in messages[0] and "private" not in messages[0]
+		assert save_frames._active.get() is None
+		try:
+			run(lambda: 1 / 0, False)
+		except ZeroDivisionError:
+			assert save_frames._active.get() is None
+		else:
+			raise AssertionError("snapshot exception missing")
+
+		collected = []
+		fake_gc = NS(
+			get_count=lambda: (25001, middle, 0), get_threshold=lambda: (25000, 10, 10),
+			collect=collected.append,
+		)
+		replace(cleanup, save_frames, "gc", fake_gc)
+		display.draw.draw_screen = draws.append
+		run = save_frames.build(api, presentation, runtime)
+		for middle in (10, 11, 12):
+			assert run(prepare, True) == "record"
+		assert collected == [0]
+
+
 def test_diagnostics():
 	def fail():
 		raise ValueError("private")
@@ -273,5 +591,10 @@ if __name__ == "__main__":
 	test_asset_search()
 	test_hover()
 	test_motion()
+	test_dialogue()
+	test_serialization()
+	test_sleep_choice()
+	test_sleep()
+	test_save_frames()
 	test_diagnostics()
 	print("PASS UI signatures, resources, weak references, toggle and diagnostics")

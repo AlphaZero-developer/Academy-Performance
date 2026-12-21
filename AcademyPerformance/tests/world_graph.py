@@ -3,6 +3,7 @@
 import ast
 import copy
 import io
+import pickle
 import sys
 import threading
 import types
@@ -330,7 +331,16 @@ def check_snapshot():
 		long_list = pairs * 20
 		long_list.append(long_list)
 		long_dict = {str(i): item for i, item in enumerate(long_list)}
+		shared = Mapping(id_npc=19, gender_npc=2)
+		branch = ("nested", shared)
+		other = Mapping(id_npc=18, gender_npc=1)
+		history = [branch, ("other", other), branch, ("empty", None)] * 10
+		shared["cycle"] = history
 		for value in (
+			Sequence([[], (), Sequence(), shared]),
+			{"first": shared, ("custom", 1): other, "last": branch},
+			Mapping(first=shared, second=other, id_npc=20, gender_npc=1),
+			history,
 			long_list,
 			long_dict,
 			pairs,
@@ -479,6 +489,27 @@ def check_page_bytes():
 		assert records._decoded_bytes == size
 		records.trim()
 
+		page = SimpleNamespace(blob=blob, order=tuple(first), deleted=frozenset())
+		assert cache.materialize(records, {}, page) == first
+		assert cache._sizes[blob] == size
+		previous = records._decoded[blob][0]
+		records.trim()
+		page.deleted = frozenset(("missing",))
+		fields = cache.materialize(records, {"number": False}, page)
+		assert list(fields) == ["field", "number"] and fields["number"] is False
+		assert records._decoded[blob][0] is not previous and records._decoded_bytes == size
+		records.trim()
+		limit = records._MAX_PAGES
+		try:
+			records._MAX_PAGES = 1
+			other_blob = zlib.compress(pickle.dumps({"other": 1}, protocol=4), 1)
+			records._base(other_blob)
+			cache.materialize(records, {}, page)
+			assert list(records._decoded) == [blob] and records._decoded_bytes == size
+		finally:
+			records._MAX_PAGES = limit
+			records.trim()
+
 		other = bytearray(b"mutable")
 		mutable = cache.compress(other, 1)
 		other.clear()
@@ -494,12 +525,13 @@ def check_page_bytes():
 		for index in range(page_bytes._MAX_ENTRIES):
 			cache.compress(index.to_bytes(4, "little"), 1)
 		assert len(cache._entries) == page_bytes._MAX_ENTRIES and blob not in cache._entries
+		assert blob not in cache._sizes
 		assert cache.decompress(blob) == raw
 		for index in range(5):
 			cache.compress(bytes([index]) * (page_bytes._MAX_BYTES // 3), 1)
 		assert len(cache._entries) == 2 and cache._size <= page_bytes._MAX_BYTES
 		callbacks[0]()
-		assert cache._size == 0 and not cache._entries
+		assert cache._size == 0 and not cache._entries and not cache._sizes
 		try:
 			cache.decompress(b"invalid")
 		except zlib.error:
@@ -574,6 +606,263 @@ def check_text():
 				assert story(owner, text, name) == owner.format(text, name)
 
 
+class HistoryEntry:
+	def __getstate__(self):
+		return vars(self).copy()
+
+
+class SnapshotMapping(dict):
+	"""Повторяет замену итератора у физического словаря Ren'Py."""
+
+	def __iter__(self):
+		return dict.__iter__(self)
+
+	def __getitem__(self, key):
+		raise AssertionError("Unexpected logical lookup in a physical record")
+
+
+def check_physical_copy():
+	from ap_npc.bridge.library import open_library
+	from ap_npc.hooks import frozen
+
+	dll, _ = open_library(GAME / "modifications/academy_performance_mod")
+	api = SimpleNamespace(revertable=SimpleNamespace(
+		RevertableDict=SnapshotMapping, RevertableList=Sequence,
+	))
+	records = SimpleNamespace(_page=lambda value: None)
+	shared = [1]
+	simple = SnapshotMapping(number=0, empty=None, child=shared)
+	simple["self"] = simple
+	key = (4, 5, 6)
+	mixed = SnapshotMapping(first=False)
+	mixed[key] = shared
+	graph = frozen.capture((simple, mixed, key), api, records, dll.history_freeze)
+	assert graph is not None
+	shared.append(2)
+	first, second, old_key = pickle.loads(pickle.dumps(graph, 5))
+	assert type(first) is type(second) is SnapshotMapping
+	assert list(first) == list(simple) and list(second) == list(mixed)
+	assert first.get("self") is first and first.get("child") == [1]
+	assert first.get("child") is second.get(old_key)
+	assert list(second)[1] is old_key
+
+	# Нестандартный ключ в середине вложенной записи отменяет только её
+	# отложенные поля. Остальные дочерние объекты сохраняют порядок и связи.
+	nested = SnapshotMapping(before=shared)
+	nested[key] = simple
+	root = {"nested": nested, "after": shared, "empty": [], "again": simple}
+	wide = {str(i): [root, i] for i in range(512)}
+	root["wide"] = wide
+	graph = frozen.capture(root, api, records, dll.history_freeze)
+	assert graph is not None
+	wide.clear()
+	nested.clear()
+	shared.clear()
+	root.clear()
+	old = pickle.loads(pickle.dumps(graph, 5))
+	assert list(old) == ["nested", "after", "empty", "again", "wide"]
+	assert old["nested"].get(key) is old["again"]
+	assert old["nested"].get("before") is old["after"] is old["again"].get("child")
+	assert old["after"] == [1, 2] and old["empty"] == []
+	assert len(old["wide"]) == 512
+	assert all(row[0] is old and str(row[1]) == name for name, row in old["wide"].items())
+
+
+def check_page_copy():
+	"""Скрытые поля, атрибуты и общая ссылка страницы переживают смену мира."""
+	from ap_npc.bridge.library import open_library
+	from ap_npc.hooks import frozen
+
+	dll, _ = open_library(GAME / "modifications/academy_performance_mod")
+	api = SimpleNamespace(revertable=SimpleNamespace(
+		RevertableDict=Mapping, RevertableList=Sequence,
+	))
+	for key in ("item", ("page", 1, 2)):
+		child = Sequence([0])
+		source = Mapping(live=child)
+		source.extra = child
+		page = {key: None, "flag": False}
+		records = SimpleNamespace(
+			_page=lambda value: page if value is source else None,
+			_materialize=lambda value, fields: dict(fields, **value),
+		)
+		graph = frozen.capture((source, child), api, records, dll.history_freeze)
+		assert graph is not None
+		source.clear()
+		page.clear()
+		child.append(1)
+		result, shared = pickle.loads(frozen._encode(graph))
+		assert type(result) is Mapping and list(result) == [key, "flag", "live"]
+		assert result[key] is None and result["flag"] is False
+		assert result["live"] is result.extra is shared and shared == [0]
+
+
+def check_frozen():
+	"""Снимок отделён от мира до запуска очереди, даже при циклах и повторе."""
+	from concurrent.futures import ThreadPoolExecutor
+	from ap_npc.bridge.library import open_library
+	from ap_npc.hooks import frozen
+
+	entries = [SimpleNamespace(objects=[None] * 5500) for _ in range(2)]
+	log = SimpleNamespace(log=entries)
+	assert frozen._large_history(log)
+	entries[0].objects.pop()
+	assert not frozen._large_history(log)
+	entries.append(SimpleNamespace(objects=(None,)))
+	assert not frozen._large_history(log)
+
+	dll, _ = open_library(GAME / "modifications/academy_performance_mod")
+	api = SimpleNamespace(revertable=SimpleNamespace(
+		RevertableDict=Mapping, RevertableList=Sequence,
+	))
+	records = SimpleNamespace(_page=lambda value: None)
+	npc = Mapping(name="before", missing=None, empty=Sequence(), number=0)
+	history = Sequence([npc, npc])
+	npc["history"] = history
+	cycle = (history,)
+	history.append(cycle)
+	entry = HistoryEntry()
+	entry.objects = [(npc, [("history", history)])]
+	key = (1, 2, 3)
+	data = ({key: entry}, cycle, key, npc)
+	graph = frozen.capture(data, api, records, dll.history_freeze)
+	assert graph is not None
+	npc["name"] = "after"
+	history.clear()
+	entry.objects.clear()
+
+	writes = []
+
+	def write(filename):
+		assert threading.current_thread() is not threading.main_thread()
+		writes.append(record.log)
+		if len(writes) == 1:
+			raise OSError("retry")
+
+	record = SimpleNamespace(log=b"", write_file=write)
+	task = frozen.PendingRecord(record, graph)
+	with ThreadPoolExecutor(max_workers=1) as pool:
+		assert isinstance(pool.submit(task.write_file, "test").exception(), OSError)
+		pool.submit(task.write_file, "test").result()
+	assert writes[0] is writes[1] and task.graph is None
+	assert b"ap_npc" not in record.log
+	root, loop, old_key, old = pickle.loads(record.log)
+	assert next(iter(root)) is old_key
+	assert old["name"] == "before" and old["missing"] is None
+	assert type(old) is Mapping and type(old["empty"]) is Sequence
+	assert old["number"] == 0 and not old["empty"]
+	assert old["history"] is loop[0] and loop[0][2] is loop
+	assert loop[0][0] is loop[0][1] is old
+	assert root[key].objects[0][1][0][1] is loop[0]
+
+
+def check_history_columns():
+	"""Проверяет чтение штатным pickle, общие ссылки и исключение циклов."""
+	from ap_npc.bridge.library import open_library
+	from ap_npc.hooks import history_columns, serialization
+
+	dll, _ = open_library(GAME / "modifications/academy_performance_mod")
+	table = {}
+	history_columns.register(table, HistoryEntry, HistoryEntry, dll.history_columns)
+	shared = Mapping(field=None)
+	orders = {}
+	keys = ["field_" + str(i) for i in range(40)]
+	assert history_columns._order(keys, orders) is keys
+	assert history_columns._order(keys.copy(), orders) is keys
+	distinct = [key.encode().decode() for key in keys]
+	assert distinct == keys and distinct[0] is not keys[0]
+	assert history_columns._order(distinct, orders) is distinct
+
+	def fields():
+		return [(str(i), shared if i % 2 else False) for i in range(120)]
+
+	entry = HistoryEntry()
+	entry.objects = [(shared, fields()) for _ in range(6)]
+	row = entry.objects[1]
+	state = entry.objects[2][1]
+	pair = entry.objects[3][1][42]
+	entry.objects[4][1].append(("cycle", entry.objects[4][1]))
+	packed = table[HistoryEntry](entry)[2]["objects"]
+	assert packed is not entry.objects
+	assert packed[1] is row and packed[2][1] is state and packed[3][1][42] is pair
+	assert packed[4] is entry.objects[4]
+	assert all(type(packed[i][1]) is history_columns._Pairs for i in (0, 5))
+	del packed
+	alias = entry.objects
+	assert table[HistoryEntry](entry)[2]["objects"] is alias
+	del alias
+
+	source = (entry, shared, row, state, pair)
+	plain = pickle.dumps(source, protocol=5)
+	output = io.BytesIO()
+	serialization.dump(source, output, table)
+	assert output.getvalue() != plain and b"history_columns" not in output.getvalue()
+	loaded = pickle.loads(output.getvalue())
+	rows = loaded[0].objects
+	assert rows[0][1][1][1] is loaded[1]
+	assert rows[1] is loaded[2] and rows[2][1] is loaded[3] and rows[3][1][42] is loaded[4]
+	assert rows[4][1][-1][1] is rows[4][1]
+	# При чтении CPython объединяет некоторые односимвольные строки.
+	assert pickle.dumps(loaded, protocol=5) == pickle.dumps(pickle.loads(plain), protocol=5)
+	assert pickle.dumps(source, protocol=5) == plain
+
+
+def check_history_fields():
+	"""Сверяет отложенный разбор с игрой, включая смену списка после чтения."""
+	from ap_npc.bridge.library import open_library
+	from ap_npc.hooks.history_candidates import HistoryFields, _read_fields
+
+	dll, _ = open_library(GAME / "modifications/academy_performance_mod")
+	inspect = HistoryFields(dll.history_fields)
+	log = object()
+	inspect.begin(log)
+	shared = Mapping()
+	rows = [(str(i), i) for i in range(32)]
+	rows.extend([("a", shared), ("b", shared), ("a", None), ("0", False)])
+	expected = stock._snapshot_state(rows)
+	first = _read_fields(rows, stock, inspect)
+	frozen = first.pairs
+	assert type(frozen) is tuple
+	rows[-1] = ("0", shared)
+	inspect.begin(log)
+	second = _read_fields(rows, stock, inspect)
+	assert first.presence() is second.presence()
+	assert all(value is None for value in second.presence().values())
+	assert dict(second.pairs)["0"] is shared
+	rows.reverse()
+	reordered = _read_fields(rows, stock, inspect)
+	assert reordered.schema is not second.schema
+	assert list(dict(reordered.pairs).items()) == list(stock._snapshot_state(rows).items())
+	rows[-1] = ("preferences", None)
+	assert "preferences" in _read_fields(rows, stock, inspect).presence()
+	rows[-1] = ("id_npc", 1)
+	assert _read_fields(rows, stock, inspect) == stock._snapshot_state(rows)
+	inspect.begin(object())
+	assert not inspect.schemas and not inspect.previous
+	inspect.remaining = 0
+	assert _read_fields(list(frozen), stock, inspect) == frozen
+	assert not inspect.schemas
+	rows.clear()
+	shared["new"] = 1
+	actual = dict(frozen)
+	assert list(expected.items()) == list(actual.items())
+	assert actual["b"] is shared and actual["a"] is None and actual["0"] is False
+	assert _read_fields([], stock, inspect) == ()
+
+	class Key(str):
+		pass
+
+	assert dll.history_string_keys(Mapping(), str) == 1
+	assert dll.history_string_keys(Mapping(a=0, b=None), str) == 1
+	assert dll.history_string_keys(Mapping({Key("x"): 0}), str) == 0
+	assert dll.history_string_keys({"a": 0, 1: True}, str) == 0
+
+	for item in (("id_npc", 1), (Key("x"), 1), (1, 0), ("x",), ["x", None], None):
+		state = [*frozen, item]
+		assert dll.history_fields(tuple(state), "id_npc", ()) == 0
+		assert _read_fields(state, stock, inspect) == stock._snapshot_state(state)
+
+
 def check_history():
 	shared = Mapping(layer=Sequence([0, False, None]))
 	source = Mapping(left=shared, right=shared, name="тест", missing=None)
@@ -594,6 +883,68 @@ def check_history():
 		return [value for obj, value in entry.objects]
 
 	assert restore_case(False) == restore_case(True) == [2, 1, 5]
+
+
+def check_deferred_history():
+	"""Поздняя анкета даёт источник ранее встреченной внешности."""
+	import weakref
+	from ap_npc.hooks import history_check, history_updates
+
+	child = Mapping()
+	parent = Mapping(id_npc=1, gender_npc=1, appearance=child)
+	old = list(parent.items())
+	empty = []
+	entry = SimpleNamespace(objects=[(child, empty), (parent, old)])
+	mutation = weakref.ref(child), []
+	log = SimpleNamespace(mutated={id(child): mutation})
+	api = SimpleNamespace(
+		game=SimpleNamespace(log=log),
+		store=SimpleNamespace(_npc_needs_restore=history_check.needs_restore),
+	)
+	fields = {"strands_the_front": None, "preferences": [], "type_body_in_male": 0}
+	source = dict(parent, appearance=fields)
+	for check in (None, history_check.needs_restore):
+		instance = stock._PortableNpcSnapshot(api)
+		instance.source = lambda value: source
+		instance.sparse_root_states.add(id(old))
+		instance.defaults[id(parent)] = parent, source, True
+		states = [
+			(entry, 0, child, empty, ()),
+			(entry, 1, parent, old, dict(old)),
+		]
+		try:
+			history_updates.apply(instance, stock, states, check)
+			assert entry.objects[0][1] == list(fields.items())
+			assert log.mutated[id(child)][1] == list(fields.items())
+			assert dict(entry.objects[0][1])["preferences"] is fields["preferences"]
+		finally:
+			instance.restore()
+		assert entry.objects[0][1] is empty and entry.objects[1][1] is old
+		assert log.mutated[id(child)] is mutation and not child
+
+	from ap_npc.bridge.library import open_library
+	from ap_npc.hooks.history_candidates import HistoryFields, _read_fields
+
+	dll, _ = open_library(GAME / "modifications/academy_performance_mod")
+	reader = HistoryFields(dll.history_fields)
+	empty.extend((str(index), index) for index in range(32))
+	empty.append(("preferences", None))
+	for value in (None, False, [], child):
+		reader.begin(log)
+		empty[-1] = ("preferences", value)
+		instance = stock._PortableNpcSnapshot(api)
+		instance.defaults[id(child)] = child, fields, False
+		instance.appearance_genders[id(child)] = 1
+		row = entry, 0, child, empty, _read_fields(empty, stock, reader)
+		try:
+			history_updates.apply(instance, stock, [row], history_check.needs_restore)
+			result = dict(entry.objects[0][1])
+			assert result["preferences"] is value
+			assert result["type_body_in_male"] == 0
+			assert list(result)[:32] == list(map(str, range(32)))
+		finally:
+			instance.restore()
+		assert entry.objects[0][1] is empty
 
 
 def check_empty_history():
@@ -795,7 +1146,13 @@ if __name__ == "__main__":
 	check_purge_comparison()
 	check_purge()
 	check_snapshot()
+	check_history_columns()
+	check_frozen()
+	check_physical_copy()
+	check_page_copy()
+	check_history_fields()
 	check_history()
+	check_deferred_history()
 	check_empty_history()
 	check_page_restore()
 	check_flat_fields()

@@ -2,10 +2,11 @@
 
 import hashlib
 import os
+import sys
 import time
 from pathlib import Path
 
-from ui_latency import Probe, ROOT, populate, position
+from ui_latency import Probe, ROOT, observe, populate, position
 
 _SAY_WAIT = 3.8
 _MENU_WAIT = 1.2
@@ -48,10 +49,17 @@ class Interaction(Probe):
 		self.route = route
 		self.generated = False
 		self.stages = {}
+		self.detached = []
+		self.last_frame = None
+		self.new_trees = 0
+		module = sys.modules.get("ap_npc.hooks.save_frames")
+		if module is not None:
+			observe(module, "_draw", self.present)
 		self.actor = None
 		self.reset_run(False)
 
 	def reset_run(self, repeated):
+		self.stages.clear()
 		self.repeated = repeated
 		self.phase = "wait"
 		self.deadline = time.perf_counter() + 2
@@ -73,6 +81,9 @@ class Interaction(Probe):
 		self.rendered = None
 		self.ready = False
 		self.frames.clear()
+		self.detached.clear()
+		self.last_frame = None
+		self.new_trees = 0
 		self.rebuilds.clear()
 		self.started = time.perf_counter()
 		self.deadline = self.started + _TIMEOUT
@@ -111,6 +122,13 @@ class Interaction(Probe):
 			return False
 		return self.rendered is not None
 
+	def present(self, start, end, result, display, frame):
+		"""Учитывает только завершившиеся показы копии, отдельно от кадров игры."""
+		if self.started is not None and not self.ready:
+			self.detached.append(round((end - self.started) * 1000, 3))
+			self.new_trees += frame is not self.last_frame
+			self.last_frame = frame
+
 	def frame(self, start, end, result, interface, root, fullscreen, draw):
 		if not draw or self.started is None or self.ready:
 			return
@@ -125,11 +143,17 @@ class Interaction(Probe):
 	def report(self):
 		if not self.ready:
 			raise AssertionError("Нет целевого кадра " + self.phase)
+		presented = sorted(self.frames + self.detached)
 		self.write(
 			dict(
 				phase=self.phase,
 				repeated=self.repeated,
 				elapsed_ms=self.frames[-1],
+				peak_ms=max(b - a for a, b in zip([0] + self.frames, self.frames)),
+				display_peak_ms=max(b - a for a, b in zip([0] + presented, presented)),
+				detached=self.detached,
+				new_trees=self.new_trees,
+				stages=self.stages if self.phase == "greeting" else {},
 				frames=self.frames,
 				screens=self.rebuilds,
 				line=_digest(self.current_line),
@@ -152,6 +176,29 @@ class Interaction(Probe):
 		delay = _GENERATED_MENU_WAIT if self.generated else _MENU_WAIT
 		self.deadline = time.perf_counter() + delay
 
+	def repeat_saves(self):
+		"""Измеряет четыре повторных сохранения в одной сессии без нового ввода."""
+		import academy_npc_persistence as saves
+
+		saves.flush_saves()
+		for index in range(4):
+			self.stages.clear()
+			self.detached.clear()
+			self.last_frame = None
+			self.new_trees = 0
+			self.ready = False
+			self.started = time.perf_counter()
+			try:
+				saves.save_slots(self.api, ("auto-npc",), screenshot=None)
+			finally:
+				self.started = None
+			saves.flush_saves()
+			rows = sum(len(entry.objects) for entry in self.api.game.log.log)
+			self.write(dict(
+				phase="save", index=index, rows=rows, stages=self.stages, new_trees=self.new_trees,
+			))
+		return self.api.quit()
+
 	def tick(self):
 		if time.perf_counter() < self.deadline:
 			return
@@ -171,6 +218,8 @@ class Interaction(Probe):
 			return self.measure("greeting", self.point)
 		if self.phase == "greeting":
 			assert self.api.store.npc_id == self.actor
+			if os.environ.get("AP_QA_REPEAT_SAVES") == "1":
+				return self.repeat_saves()
 			if self.generated:
 				self.write(dict(stages=self.stages))
 				return self.api.quit()
@@ -196,6 +245,8 @@ def begin(api):
 	api.store.minute_for_waste = _HOUR
 	if _probe is None:
 		_probe = Interaction(api, route)
+		if route == "dialogue":
+			_measure_save(api)
 	else:
 		_probe.reset_run(True)
 		if _probe.tick not in api.config.periodic_callbacks:
@@ -205,8 +256,6 @@ def begin(api):
 
 def generated(api):
 	"""Один разговор сразу после штатной генерации, без подмены анкет."""
-	import academy_npc_persistence as saves
-
 	global _probe
 	assert ROOT.resolve() in Path(api.config.savedir).resolve().parents
 	assert _probe is None
@@ -217,6 +266,12 @@ def generated(api):
 	_probe.generated = True
 	_probe.deadline = time.perf_counter() + _GENERATED_SETTLE
 	_probe.write(dict(actors=len(api.store.academy_distribution_runtime.actors())))
+	_measure_save(api)
+	api.jump("park1")
+
+
+def _measure_save(api):
+	import academy_npc_persistence as saves
 
 	def measure(owner, attribute, name):
 		original = getattr(owner, attribute)
@@ -235,6 +290,14 @@ def generated(api):
 			# Разницу нельзя приписывать конкретному источнику ожидания.
 			_probe.stages.setdefault(name, []).append(round(elapsed * 1000, 3))
 			_probe.stages.setdefault(name + "_cpu", []).append(round(cpu * 1000, 3))
+			if name in ("record", "slots"):
+				begin = (start - _probe.started) * 1000
+				end = begin + elapsed * 1000
+				shown = [t for t in _probe.detached if begin < t < end]
+				gaps = [b - a for a, b in zip([begin] + shown, shown + [end])]
+				_probe.stages.setdefault(name + "_peak", []).append(round(max(gaps), 3))
+				_probe.stages.setdefault(name + "_peak_index", []).append(gaps.index(max(gaps)))
+				_probe.stages.setdefault(name + "_presented", []).append(len(shown))
 			return result
 
 		setattr(owner, attribute, timed)
@@ -243,4 +306,4 @@ def generated(api):
 	measure(type(api.game.log), "purge_unreachable", "purge")
 	measure(api.loadsave, "dump", "dump")
 	measure(saves, "_prepare_save_record", "record")
-	api.jump("park1")
+	measure(saves, "save_slots", "slots")

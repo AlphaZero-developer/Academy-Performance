@@ -7,12 +7,17 @@ impl Containers {
 	/// # Safety
 	/// Под GIL словарь удерживается стеком. Нестандартные ключи могут
 	/// вызвать __eq__, поэтому возвращаем их Python до поиска id_npc.
-	unsafe fn scalar_keys(&self, value: Obj) -> bool {
+	unsafe fn children(&self, value: Obj, children: &mut Vec<Obj>) -> bool {
 		let mut pos = 0;
 		let mut key = null_mut();
-		while PyDict_Next(value, &mut pos, &mut key, null_mut()) != 0 {
+		let mut item = null_mut();
+		children.clear();
+		while PyDict_Next(value, &mut pos, &mut key, &mut item) != 0 {
 			if !self.leaves.scalars.contains(&class(key)) {
 				return false;
+			}
+			if let Some(child) = self.leaves.child(item) {
+				children.push(child);
 			}
 		}
 		true
@@ -41,6 +46,7 @@ pub unsafe extern "C" fn ap_history_scan(
 	}
 	let kinds = Containers::read(types);
 	let mut audit = 0;
+	let mut children = Vec::new();
 
 	loop {
 		let size = PyList_Size(pending);
@@ -76,7 +82,7 @@ pub unsafe extern "C" fn ap_history_scan(
 				}
 			}
 			if mapping {
-				if !kinds.scalar_keys(value) {
+				if !kinds.children(value, &mut children) {
 					return audit;
 				}
 				match PyDict_Contains(value, record_key) {
@@ -105,12 +111,15 @@ pub unsafe extern "C" fn ap_history_scan(
 		if kind == kinds.dict || kind == kinds.list {
 			audit = 1;
 		}
-		let status = if mapping {
-			kinds.leaves.values(value, pending)
-		} else {
-			kinds.leaves.sequence(value, pending, tuple)
-		};
-		if status < 0 {
+		if mapping {
+			// До публикации ссылок словарь удерживается _owner. При возврате
+			// к Python ни один потомок не попадает в стек раньше владельца.
+			for child in children.drain(..) {
+				if PyList_Append(pending, child) != 0 {
+					return -1;
+				}
+			}
+		} else if kinds.leaves.sequence(value, pending, tuple) < 0 {
 			return -1;
 		}
 	}

@@ -40,8 +40,12 @@ def run(api):
 		store.location_gg = "park"
 		total = 0
 		results = []
-		for row in store.dict_with_sorted_events_for_game_variable.values():
-			condition = row["condition"] + " and not npc_id in events_was_in_use_for_rnpcs"
+		conditions = [
+			row["condition"] + " and not npc_id in events_was_in_use_for_rnpcs"
+			for row in store.dict_with_sorted_events_for_game_variable.values()
+		]
+		conditions.append("custom_eval(npc_id).get('pregnancy_event', 0) == 1")
+		for condition in conditions:
 			start = time.perf_counter()
 			result = select_actor(condition)
 			total += time.perf_counter() - start

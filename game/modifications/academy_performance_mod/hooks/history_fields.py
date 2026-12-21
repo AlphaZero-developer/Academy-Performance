@@ -60,7 +60,9 @@ def _flat_copy(value, mapping, records):
 	result = factory(*args)
 	if id(result) in runtime._watches or id(result) in runtime._appearance_watches:
 		return None
-	result.update(value)
+	# update с RevertableDict проходит через _getitem для каждого ключа.
+	# После проверки страницы и скаляров можно передать обычный словарь.
+	result.update(dict(dict.items(value)))
 	return result
 
 

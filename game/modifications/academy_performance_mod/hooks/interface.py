@@ -5,7 +5,7 @@ import sys
 from pathlib import Path
 
 from .. import diagnostics
-from . import assets, attributes, motion, replace, sprites
+from . import assets, attributes, dialogue, motion, replace, sleep, sprites
 
 _ATL = "9e777e953bf06c60ae428be3309f502bc4773544c1aa9bc8e5666168535795a2"
 _UI = "af70323ee0eb5b40c6b3cb69b75047d5a90c5d5857132396e3e972e685605dc5"
@@ -31,12 +31,15 @@ def install(api, cleanup):
 	"""Проверяет модули независимо. При обновлении одного остальные остаются доступны."""
 	atl = sys.modules.get("renpy.atl")
 	runtime = sys.modules.get("academy_ui_runtime")
-	if _known(runtime, _UI, api) and _known(atl, _ATL, api):
-		motion.install(api, cleanup, atl, runtime)
+	if _known(runtime, _UI, api):
+		sleep.install(api, cleanup, runtime)
+		if _known(atl, _ATL, api):
+			motion.install(api, cleanup, atl, runtime)
 
 	loading = sys.modules.get("academy_npc_loading")
 	loader = sys.modules.get("renpy.loader")
-	if _known(loading, _LOADING, api) and _known(loader, _LOADER, api):
+	known_loading = _known(loading, _LOADING, api) and _known(loader, _LOADER, api)
+	if known_loading:
 		assets.install(api, cleanup, loading, loader)
 
 	lists = sys.modules.get("academy_ui_lists")
@@ -50,6 +53,8 @@ def install(api, cleanup):
 		return
 	if not sprites.install(api, cleanup, crops, effects):
 		return
+	if known_loading:
+		dialogue.install(api, cleanup, loading, effects)
 	predict = api.display.predict
 	hook = diagnostics.measure_ui(api.write_log, "UI prediction", predict.displayable)
 	if hook is not predict.displayable:

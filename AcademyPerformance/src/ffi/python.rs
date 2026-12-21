@@ -5,6 +5,19 @@ pub(super) const PY_EQ: i32 = 2;
 
 #[link(name = "libpython3.12", kind = "raw-dylib")]
 extern "C" {
+	pub(super) fn _PyDict_NewPresized(size: isize) -> Obj;
+	pub(super) fn PyDict_Copy(d: Obj) -> Obj;
+	pub(super) fn PyDict_Items(d: Obj) -> Obj;
+	pub(super) fn PyList_GetSlice(list: Obj, start: isize, end: isize) -> Obj;
+	pub(super) fn PyList_SetItem(list: Obj, i: isize, value: Obj) -> i32;
+	pub(super) fn PyTuple_New(size: isize) -> Obj;
+	pub(super) fn PyTuple_SetItem(tuple: Obj, index: isize, item: Obj) -> i32;
+	pub(super) fn PyObject_CallOneArg(callable: Obj, arg: Obj) -> Obj;
+	pub(super) fn PyObject_SetAttrString(
+		obj: Obj,
+		key: *const std::ffi::c_char,
+		value: Obj,
+	) -> i32;
 	pub(super) fn PyObject_Type(obj: Obj) -> Obj;
 	pub(super) fn Py_DecRef(obj: Obj);
 	pub(super) fn Py_IncRef(obj: Obj);

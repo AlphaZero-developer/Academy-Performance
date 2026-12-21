@@ -4,7 +4,7 @@ import functools
 from contextvars import ContextVar
 
 from .. import diagnostics
-from . import reachability, replace
+from . import reachability, replace, save_frames
 
 
 def _supported(log, entry_type, method):
@@ -49,6 +49,7 @@ def install(api, cleanup, rollback, records, reach=None):
 	def dispatch(obj, reachable, wait):
 		scope = active.get()
 		if scope and reachable is scope[1] and wait is None:
+			save_frames.checkpoint()
 			return compact(obj, reachable, wait)
 		return full(obj, reachable, wait)
 
@@ -61,6 +62,7 @@ def install(api, cleanup, rollback, records, reach=None):
 		):
 			return purge(self, roots, wait)
 
+		save_frames.checkpoint()
 		scope = [roots, None]
 		token = active.set(scope)
 		try:
@@ -68,6 +70,7 @@ def install(api, cleanup, rollback, records, reach=None):
 		finally:
 			scope.clear()
 			active.reset(token)
+			save_frames.checkpoint()
 
 	replace(cleanup, rollback, "reached", dispatch)
 	replace(cleanup, rollback, "reached_vars", start)

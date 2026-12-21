@@ -6,6 +6,7 @@ from types import CodeType
 
 _TOKEN = "_ap_event_candidate_"
 _SUFFIX = " and not npc_id in events_was_in_use_for_rnpcs"
+_SLEEP = "custom_eval(npc_id).get('pregnancy_event', 0) == 1"
 
 
 def _template(compiler, condition):
@@ -33,31 +34,40 @@ def _select(store, template, condition):
 	# В оригинале eval читает имена из store. В частности, отдельный npc_id
 	# в конце условия не является локальной переменной цикла.
 	namespace = vars(store)
-	code, slot = template
-	names = list(code.co_names)
+	sleep = condition == _SLEEP
+	if not sleep:
+		code, slot = template
+		names = list(code.co_names)
 	evaluate = store.eval
 	matches = store.list()
 	for actor in store.all_npc_list():
 		if actor not in namespace:
 			continue
-		if (
+		standard = (
 			type(actor) is str
 			and actor.startswith("npc")
 			and actor[3:].isascii()
 			and actor[3:].isdigit()
-		):
-			names[slot] = actor
-			expr = code.replace(co_names=tuple(names))
-		else:
+		)
+		if not standard:
 			expr = condition.replace("custom_eval(npc_id)", actor).replace(
 				"eval(npc_id)", str(actor)
 			)
+		elif not sleep:
+			names[slot] = actor
+			expr = code.replace(co_names=tuple(names))
 
 		# Сохраняем даже повторную попытку после исключения. На первой
 		# могли уже сработать random_func или другие игровые функции.
 		for _ in range(2):
 			try:
-				if evaluate(expr):
+				# Экран сна проверяет поле у каждого NPC при каждом обновлении.
+				# Читаем живую запись и сохраняем штатный выбор даже при пустом списке.
+				if sleep and standard:
+					matched = namespace[actor].get("pregnancy_event", 0) == 1
+				else:
+					matched = evaluate(expr)
+				if matched:
 					matches.append(actor)
 				break
 			except Exception:
@@ -88,11 +98,11 @@ def install(store, api, hooks):
 
 	@functools.wraps(original)
 	def choose(condition="True"):
-		if (
-			type(condition) is str
-			and condition.endswith(_SUFFIX)
-			and store.eval is api.python.py_eval
-		):
+		if type(condition) is not str or store.eval is not api.python.py_eval:
+			return original(condition)
+		if condition == _SLEEP:
+			return _select(store, None, condition)
+		if condition.endswith(_SUFFIX):
 			template = prepare(condition)
 			if template is not None:
 				return _select(store, template, condition)

@@ -4,6 +4,7 @@ import ctypes
 import functools
 import hashlib
 import os
+import sys
 from pathlib import Path
 
 from .layout import ABI_VERSION
@@ -29,6 +30,18 @@ def open_library(folder):
 
 @functools.cache
 def _open_library(folder):
+	if (
+		sys.implementation.name != "cpython"
+		or sys.version_info[:2] != (3, 12)
+		or ctypes.sizeof(ctypes.c_void_p) != 8
+		or object.__basicsize__ != 16
+		or tuple.__basicsize__ != 24
+		or tuple.__itemsize__ != 8
+		or list.__basicsize__ != 40
+		or list.__itemsize__ != 0
+		or hasattr(sys, "getobjects")
+	):
+		raise RuntimeError("unsupported CPython object layout")
 	# <корень>/game/modifications/academy_performance_mod
 	root = folder.parents[2]
 	for name, expected in _FILES.items():
@@ -41,6 +54,18 @@ def _open_library(folder):
 		raise RuntimeError("incompatible schedule kernel")
 	bridge = ctypes.PyDLL(path, handle=dll._handle)
 	bridge.ap_watched.argtypes = [ctypes.py_object] * 6
+	dll.history_fields = bridge.ap_history_fields
+	dll.history_fields.argtypes = [ctypes.py_object] * 3
+	dll.history_fields.restype = ctypes.c_int
+	dll.history_string_keys = bridge.ap_history_string_keys
+	dll.history_string_keys.argtypes = [ctypes.py_object] * 2
+	dll.history_string_keys.restype = ctypes.c_int
+	dll.history_columns = bridge.ap_history_columns
+	dll.history_columns.argtypes = [ctypes.py_object] * 5
+	dll.history_columns.restype = ctypes.c_int
+	dll.history_freeze = bridge.ap_history_freeze
+	dll.history_freeze.argtypes = [ctypes.py_object] * 5
+	dll.history_freeze.restype = ctypes.c_int
 	dll.history_children = bridge.ap_history_children
 	dll.history_children.argtypes = [ctypes.py_object] * 3
 	dll.history_children.restype = ctypes.c_int

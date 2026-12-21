@@ -21,9 +21,10 @@ def build():
 	if not all((MOD / part).is_file() for part in (
 		"live.py", "ap_npc.py", "bridge/library.py", "hooks/events.py",
 		"hooks/window.py", "hooks/interface.py", "hooks/attributes.py", "hooks/sprites.py",
-		"hooks/choice.py", "hooks/motion.py", "hooks/assets.py", "hooks/history.py",
+		"hooks/dialogue.py", "hooks/serialization.py", "hooks/history_columns.py",
+		"hooks/choice.py", "hooks/motion.py", "hooks/sleep.py", "hooks/assets.py", "hooks/history.py",
 		"hooks/history_candidates.py", "hooks/history_updates.py", "hooks/history_fields.py",
-		"hooks/purge.py",
+		"hooks/purge.py", "hooks/frozen.py", "hooks/save_frames.py",
 		"hooks/snapshot.py", "hooks/reachability.py", "pipeline/ordered.py"
 	)):
 		raise FileNotFoundError("Incomplete mod sources")

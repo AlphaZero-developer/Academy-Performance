@@ -4,6 +4,7 @@ import copy
 import hashlib
 import io
 import json
+import random
 import os
 import time
 from collections import Counter
@@ -409,8 +410,121 @@ class HoverProbe(Probe):
 			self._select(pos)
 
 
+def begin_sleep(api):
+	"""Открывает штатный экран сна после загрузки комнаты и измеряет шкалу времени."""
+	import academy_ui_runtime as ui
+
+	assert ROOT.resolve() in Path(api.config.savedir).resolve().parents
+	api.store._init_language()
+	populate(api)
+	store = api.store
+	output = ROOT / (os.environ["UI_TAG"] + ".txt")
+	assert not output.exists()
+	commit = ui.SleepSession.commit
+	progress = ui.SleepSession.progress
+	render = ui.SleepProgress.render
+	drawing = False
+	full = None
+	started = None
+	updates = 0
+	cost = 0.0
+	peak = 0.0
+	ready = time.perf_counter() + 2
+	done = False
+	menu = os.environ.get("AP_SLEEP_MENU") == "1"
+	if os.environ.get("AP_SLEEP_COMPARE") == "1":
+		# В отдельном сравнении исключаем дополнительные экраны при исчерпании
+		# бюджета тика. Их количество зависит от текущей нагрузки процессора.
+		import academy_time_runtime
+		academy_time_runtime._SLICE_BUDGET = 999.0
+	click = None
+
+	def write(*args):
+		with output.open("a", encoding="utf8") as file:
+			print(*args, file=file)
+
+	def draw(widget, *args, **kwargs):
+		nonlocal drawing
+		drawing = True
+		try:
+			return render(widget, *args, **kwargs)
+		finally:
+			drawing = False
+
+	def displayed(session, *args, **kwargs):
+		nonlocal full
+		result = progress(session, *args, **kwargs)
+		if drawing and started is not None and full is None and result == session.total:
+			full = time.perf_counter()
+			write("full", session.applied, session.total)
+		return result
+
+	def measure(session, *args, **kwargs):
+		nonlocal started, updates, cost, peak, done
+		if api.predicting():
+			return commit(session, *args, **kwargs)
+		now = time.perf_counter()
+		if started is None:
+			started = now
+			api.random.reset()
+			api.random.seed(123456)
+			write("start", session.total, len(api.config.overlay_functions))
+		result = commit(session, *args, **kwargs)
+		elapsed = time.perf_counter() - now
+		updates += 1
+		cost += elapsed
+		peak = max(peak, elapsed)
+		if result == session.total and not done:
+			done = True
+			write("wait", round(now + elapsed - full, 3) if full is not None else 0)
+			state = [(actor, npc.get("location_npc"), npc.get("activity"), npc.get("_routine_state"))
+				for actor, npc in store.academy_distribution_runtime.actors()]
+			state.extend((store.hour, store.minute, store.days, api.random.getstate()))
+			digest = hashlib.sha256(repr(state).encode()).hexdigest()
+			write("finish", round(now + elapsed - started, 3), updates, round(cost, 3),
+				round(peak, 3), result, digest)
+		return result
+
+	def tick():
+		nonlocal ready, click
+		if done:
+			write("return", round(time.perf_counter() - started, 3))
+			return api.quit()
+		if click is not None and time.perf_counter() >= click:
+			click = None
+			assert api.get_screen("sleep_interface")
+			pos = tuple(map(int, api.display.draw.untranslate_point(950, 950)))
+			p = api.display.core.pygame
+			for kind in p.MOUSEBUTTONDOWN, p.MOUSEBUTTONUP:
+				p.event.post(p.event.Event(kind, button=1, pos=pos, touch=False, which=0, clicks=1))
+			return
+		if time.perf_counter() < ready or not api.get_screen("sleep_interface" if menu else "room"):
+			return
+		ready = float("inf")
+		api.random.reset()
+		api.random.seed(123456)
+		random.seed(123456)
+		if menu:
+			api.restart_interaction()
+			click = time.perf_counter() + 1
+			return
+		store.data_for_beginning = (store.hour, store.minute)
+		store.data_about_sleep = [8, 0]
+		store.bar_loading_sleep_interface = 0
+		api.show_screen("loading_sleep_interface")
+		api.restart_interaction()
+
+	ui.SleepSession.commit = measure
+	ui.SleepSession.progress = displayed
+	ui.SleepProgress.render = draw
+	api.config.periodic_callbacks.append(tick)
+	api.jump("sleep" if menu else "home")
+
+
 def begin(api):
 	"""Запускает сценарий из комнаты после загрузки копии qa-current."""
+	if ROUTE == "sleep":
+		return begin_sleep(api)
 	mode = os.getenv("UI_MODE")
 	if mode == "paired":
 		select_mode(api, False)

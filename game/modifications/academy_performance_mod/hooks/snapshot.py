@@ -3,7 +3,7 @@
 import io
 import types
 
-from . import containers
+from . import containers, save_frames
 from .page_order import PageOrder
 
 _BATCH_SIZE = 24
@@ -60,7 +60,11 @@ def graph(renpy, values, audit=None, records=None, children=None, scan=None):
 	page_order = PageOrder(records)
 	seen = set()
 	pending = list(values)
+	steps = 0
 	while pending:
+		if steps % 64 == 0:
+			save_frames.checkpoint()
+		steps += 1
 		if scan and containers.standard_views(records, mapping, sequence):
 			mutable = scan(pending, seen, records._pages, scan_types, "id_npc")
 			if mutable and audit is not None:

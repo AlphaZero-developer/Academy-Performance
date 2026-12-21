@@ -1,10 +1,16 @@
-# Academy Performance 0.1.8
+# Academy Performance 0.1.9
 
 **Academy Life 0.983 · Windows x64** · [English](#english) · [Релизы / Releases](https://github.com/AlphaZero-developer/Academy-Performance/releases)
 
 Мод сокращает паузу при автосохранении перед разговором и ускоряет подготовку спрайтов NPC. Сохраняет скорость появления текста и переходы. При наведении на знакомого обновляется только фон строки. Мод также ускоряет расчёт расписаний и выбор NPC для событий, улучшает отклик окна после Alt+Tab. Подходит для текущих сохранений. Rust уже собран в DLL.
 
 **[Скачать мод для Windows x64](https://github.com/AlphaZero-developer/Academy-Performance/releases/latest/download/Academy-Performance-win64.zip)**
+
+## Что нового в 0.1.9
+
+Мод повторно использует подготовленные данные истории NPC и обновляет кадр во время подготовки автосохранения. В тесте на 400 NPC за семь сохранений максимальный интервал между показами кадров внутри сохранения составил 70,5 мс. Само сохранение занимало до 642 мс. Обработка ввода на это время приостанавливается.
+
+Шкала сна и часы теперь показывают уже рассчитанные минуты. Длительность сна по-прежнему зависит от скорости симуляции.
 
 ## Производительность 0.1.8
 
@@ -80,6 +86,12 @@ game/
 **Academy Performance** reduces the autosave delay before dialogue and speeds up NPC sprite preparation. Text speed and transitions stay unchanged. Only the row background redraws when you hover over a contact. The mod also speeds up NPC scheduling and event selection and helps the game stay responsive after Alt+Tab. Existing saves work with the mod. The Rust DLL is included.
 
 **[Download for Windows x64](https://github.com/AlphaZero-developer/Academy-Performance/releases/latest/download/Academy-Performance-win64.zip)**
+
+### What's new in 0.1.9
+
+The mod reuses prepared NPC history data and draws frames during autosave preparation. Across seven test saves with 400 NPCs, the longest gap between frames within the save operation was 70.5 ms. The full save took up to 642 ms. Input processing pauses until the save returns.
+
+The sleep bar and clock now reflect minutes already simulated. Sleep duration still depends on simulation speed.
 
 ### Performance in 0.1.8
 

@@ -1,6 +1,6 @@
 [package]
 name = "academy_performance"
-version = "0.1.8"
+version = "0.1.9"
 edition = "2021"
 [lib]
 crate-type = ["cdylib"]
