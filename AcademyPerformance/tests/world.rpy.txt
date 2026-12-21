@@ -1,0 +1,45 @@
+init 1001 python hide:
+    import importlib.util
+    import os
+    import sys
+
+    if os.path.samefile(config.basedir, os.environ["AP_QA_ROOT"]):
+        spec = importlib.util.spec_from_file_location("ap_world", os.path.join(config.basedir, "world.py"))
+        driver = importlib.util.module_from_spec(spec)
+        sys.modules[spec.name] = driver
+        spec.loader.exec_module(driver)
+        config.start_callbacks.append(lambda: driver.begin(renpy))
+        config.after_load_callbacks.append(driver.loaded)
+        config.statement_callbacks.append(driver.statement)
+
+label ap_bench_world:
+    $ __import__("ap_world").initial_tick()
+    $ renpy.pause(0.05, hard=True)
+    $ renpy.checkpoint()
+    $ renpy.retain_after_load()
+    $ __import__("ap_world").round_trip()
+    $ renpy.quit()
+
+label ap_bench_loaded:
+    $ renpy.pause(0.05, hard=True)
+    $ renpy.retain_after_load()
+    $ __import__("ap_world").round_trip()
+    $ renpy.quit()
+
+label ap_bench_rollback:
+    # В игре откат может быть выключен. Проверяем его в копии после замеров.
+    $ config.rollback_enabled = True
+    $ config.hard_rollback_limit = 1
+    $ _rollback = True
+    $ renpy.pause(0.05, hard=True)
+    $ renpy.checkpoint()
+    $ __import__("ap_world").probe()
+    # force=True очищает очередь RNG в Ren'Py 8.4.1.
+    $ renpy.rollback(checkpoints=1, greedy=False, label="ap_bench_replay")
+    $ __import__("ap_world").log("rollback_disabled")
+    $ __import__("ap_world").log("complete")
+    $ renpy.quit()
+
+label ap_bench_replay:
+    $ __import__("ap_world").replay()
+    $ renpy.quit()

@@ -1,6 +1,7 @@
 """Сравнение выбора NPC и генераторов случайных чисел на копии сохранения."""
 
 import hashlib
+import os
 import random
 import time
 import traceback
@@ -21,9 +22,18 @@ def run(api):
 	is_baseline = not baseline
 	try:
 		select_actor = store.someone_from_rnpcs
-		assert select_actor._ap_events
-		if is_baseline:
-			select_actor = select_actor.__wrapped__
+		if os.environ.get("AP_QA_HOT") == "1":
+			from academy_online.mods import catalog
+
+			assert os.path.samefile(api.config.basedir, os.environ["AP_QA_ROOT"])
+			name = "academy_performance_mod"
+			if (store.get_mod_state(name) == "enabled") == is_baseline:
+				catalog.ui_action(store.toggle_mod, name)
+			assert select_actor._ap_events != is_baseline
+		else:
+			assert select_actor._ap_events
+			if is_baseline:
+				select_actor = select_actor.__wrapped__
 		api.random.reset()
 		api.random.seed(SEED)
 		random.seed(SEED)

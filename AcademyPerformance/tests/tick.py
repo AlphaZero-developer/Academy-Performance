@@ -139,7 +139,7 @@ def _npc_needs_restore(x):
 
 
 exec(src)
-folder = os.path.abspath("game/academy_performance")
+folder = os.path.abspath("game/modifications/academy_performance_mod")
 sys.path.insert(0, folder)
 import ap_npc as ap
 

@@ -7,6 +7,14 @@ pub(super) const PY_EQ: i32 = 2;
 extern "C" {
 	pub(super) fn PyObject_Type(obj: Obj) -> Obj;
 	pub(super) fn Py_DecRef(obj: Obj);
+	pub(super) fn Py_IncRef(obj: Obj);
+	pub(super) fn PyDict_SetItem(dict: Obj, key: Obj, value: Obj) -> i32;
+	pub(super) fn PyDict_DelItem(dict: Obj, key: Obj) -> i32;
+	pub(super) fn PyDict_Size(dict: Obj) -> isize;
+	pub(super) fn PyObject_GenericGetDict(obj: Obj, unused: Obj) -> Obj;
+	pub(super) fn PyDict_Contains(dict: Obj, key: Obj) -> i32;
+	pub(super) fn PySet_Add(set: Obj, key: Obj) -> i32;
+	pub(super) fn PyList_SetSlice(list: Obj, start: isize, end: isize, value: Obj) -> i32;
 	pub(super) fn PyLong_FromVoidPtr(ptr: Obj) -> Obj;
 	pub(super) fn PyDict_Next(
 		dict: Obj,
@@ -19,6 +27,7 @@ extern "C" {
 	pub(super) fn PyUnicode_Compare(a: Obj, b: Obj) -> i32;
 	pub(super) fn PyDict_GetItem(d: Obj, k: Obj) -> Obj;
 	pub(super) fn PyList_GetItem(seq: Obj, i: isize) -> Obj;
+	pub(super) fn PyList_Append(seq: Obj, value: Obj) -> i32;
 	pub(super) fn PyList_Size(seq: Obj) -> isize;
 	pub(super) fn PyTuple_GetItem(seq: Obj, i: isize) -> Obj;
 	pub(super) fn PyTuple_Size(seq: Obj) -> isize;

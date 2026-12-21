@@ -9,6 +9,17 @@ init 999 python hide:
     sys.modules["ui_response"] = driver
     spec.loader.exec_module(driver)
 
-    config.start_callbacks.append(lambda: renpy.load("qa-current"))
+    def load_for_probe():
+        if os.environ.get("AP_QA_HOT") == "1":
+            from academy_online.mods import catalog
+            assert os.path.samefile(config.basedir, os.environ["AP_QA_ROOT"])
+            name = "academy_performance_mod"
+            if get_mod_state(name) == "enabled":
+                catalog.ui_action(toggle_mod, name)
+            catalog.ui_action(toggle_mod, name)
+            assert sum(1 for fn in config.periodic_callbacks if getattr(fn, "_ap_window", False)) == 1
+        renpy.load("qa-current")
+
+    config.start_callbacks.append(load_for_probe)
     config.after_load_callbacks.append(lambda: driver.setup(renpy))
     config.periodic_callbacks.append(driver.tick)

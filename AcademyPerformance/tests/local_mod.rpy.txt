@@ -1,0 +1,110 @@
+init 998 python hide:
+    import os
+    import sys
+    from renpy.sl2.slast import SLScreen
+
+    renpy.session["ap_dll_count"] = 0
+    renpy.session["ap_runtime"] = (
+        academy_distribution_runtime._bind,
+        academy_distribution_runtime._sync_locations,
+        SLScreen.prepare_screen,
+    )
+
+    def loaded(event, args):
+        if event == "ctypes.dlopen" and str(args[0]).lower().endswith("academy_performance.dll"):
+            renpy.session["ap_dll_count"] += 1
+            renpy.write_log("AP QA dll " + str(args[0]))
+
+    sys.addaudithook(loaded)
+
+init 3000 python hide:
+    import os
+    import sys
+    from academy_online.mods import catalog
+    from renpy.sl2.slast import SLScreen
+
+    def check_switch(active):
+        assert bool(_rnpc_routine_tick_changed_steps._ap_installed) == active
+        assert bool(someone_from_rnpcs._ap_events) == active
+        assert sum(1 for fn in config.periodic_callbacks if getattr(fn, "_ap_window", False)) == active
+        current = (
+            academy_distribution_runtime._bind,
+            academy_distribution_runtime._sync_locations,
+            SLScreen.prepare_screen,
+        )
+        for before, after in zip(renpy.session["ap_runtime"], current):
+            assert (after is not before) == active
+            if active:
+                assert after.__wrapped__ is before
+        for fn in (_rnpc_routine_tick_changed_steps, someone_from_rnpcs, rnpc_routine_context):
+            assert (fn.target is not fn.__wrapped__) == active
+
+    def check_local_mod():
+        name = "academy_performance_mod"
+        root = os.environ["AP_QA_ROOT"]
+        assert os.path.samefile(config.basedir, root)
+        assert os.path.samefile(config.gamedir, os.path.join(root, "game"))
+        path = os.path.join(config.gamedir, "modifications", name)
+        action = os.environ["AP_QA_ACTION"]
+        state = get_mod_state(name)
+        hooks = (
+            getattr(_rnpc_routine_tick_changed_steps, "_ap_installed", False),
+            getattr(someone_from_rnpcs, "_ap_events", False),
+            sum(1 for fn in config.periodic_callbacks if getattr(fn, "_ap_window", False)),
+        )
+        renpy.write_log("AP QA " + repr((action, state, mods_active.count(name), hooks)))
+        assert renpy.store.academy_performance is sys.modules["academy_performance"]
+        if action == "removed":
+            assert state == "missing" and name not in mods_active and name not in local_mods
+        else:
+            assert name in local_mods and mods_active.count(name) == 1
+            info = catalog.details(name)
+            assert info["local"] and info["title"] == "Academy Performance"
+        active = action in ("active", "disable", "legacy", "cycle")
+        if action in ("active", "legacy", "environment", "missing", "cycle"):
+            assert state == "enabled"
+        elif action == "disabled":
+            assert state == "disabled"
+        assert hooks == (active, active, int(active))
+        if active:
+            folder = os.path.join(config.gamedir, "academy_performance") if action == "legacy" else path
+            assert os.path.samefile(sys.modules["ap_npc"].__file__, os.path.join(folder, "ap_npc.py"))
+        elif action != "missing":
+            assert "ap_npc" not in sys.modules
+        if action in ("enable", "disable", "cycle"):
+            assert state == ("enabled" if active else "disabled")
+            routes = (_rnpc_routine_tick_changed_steps, someone_from_rnpcs, refresh_searchpath)
+            for step in range(10 if action == "cycle" else 1):
+                catalog.ui_action(toggle_mod, name)
+                active = not active
+                assert get_mod_state(name) == ("enabled" if active else "disabled")
+                check_switch(active)
+                refresh_searchpath()
+                check_switch(active)
+                assert routes == (_rnpc_routine_tick_changed_steps, someone_from_rnpcs, refresh_searchpath)
+                assert renpy.session["ap_dll_count"] == 1
+                assert mods_active.count(name) == 1
+        elif action in ("environment", "missing"):
+            for step in range(2):
+                catalog.ui_action(toggle_mod, name)
+                assert not getattr(_rnpc_routine_tick_changed_steps, "_ap_installed", False)
+                assert not getattr(someone_from_rnpcs, "_ap_events", False)
+                assert not any(getattr(fn, "_ap_window", False) for fn in config.periodic_callbacks)
+            if action == "environment":
+                assert renpy.session["ap_dll_count"] == 0
+                assert "ap_npc" not in sys.modules
+        elif action == "delete":
+            assert state == "disabled"
+            # Проверяем весь путь, который штатная функция 0.983 передаст rmtree.
+            base = config.searchpath[0].replace("/game", "")
+            entry = custom_eval(name)["path_to_mode"]
+            suffix = (base + entry).split(name + "/", 1)[1]
+            assert suffix == "init.rpy"
+            assert os.path.samefile(base + entry.replace(suffix, ""), path)
+            assert os.path.realpath(path) == os.path.join(os.path.realpath(root), "game", "modifications", name)
+            Delete_Modification_Once(name)
+            assert not os.path.exists(path)
+        renpy.write_log("AP QA PASS " + action)
+        renpy.quit()
+
+    config.start_callbacks.append(check_local_mod)

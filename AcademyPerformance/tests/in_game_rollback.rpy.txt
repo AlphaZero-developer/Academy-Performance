@@ -6,13 +6,29 @@ init 999 python:
     ap_test_log('qa init')
 
     def ap_test_load():
-        import os
-        ap_test_log("AP QA slots " + repr([row[0] for row in renpy.list_saved_games()]))
-        ap_test_log('loader '+repr((config.savedir,renpy.can_load('auto-day'))))
+        ap_test_log("auto-day available " + str(renpy.can_load("auto-day")))
         if renpy.can_load('auto-day'):
             renpy.load("auto-day")
         else:
             renpy.quit()
+
+    def ap_test_mode(enabled, change=True):
+        import os
+        if os.environ.get("AP_QA_HOT") != "1":
+            return
+        from academy_online.mods import catalog
+        assert os.path.samefile(config.basedir, os.environ["AP_QA_ROOT"])
+        name = "academy_performance_mod"
+        if change and (get_mod_state(name) == "enabled") != enabled:
+            catalog.ui_action(toggle_mod, name)
+        assert (get_mod_state(name) == "enabled") == enabled
+        assert _rnpc_routine_tick_changed_steps._ap_installed == enabled
+        assert someone_from_rnpcs._ap_events == enabled
+        assert sum(1 for fn in config.periodic_callbacks if getattr(fn, "_ap_window", False)) == enabled
+        assert not {"_rnpc_routine_tick_changed_steps", "someone_from_rnpcs", "refresh_searchpath"}.intersection(
+            vars(renpy.store).ever_been_changed
+        )
+        ap_test_log("hot enabled " + str(enabled))
 
     def ap_state_digest():
         import hashlib, json
@@ -37,13 +53,17 @@ init 999 python:
 
     def ap_after_load():
         if renpy.session.get('qa_reload'):
+            ap_test_mode(False, change=False)
+            assert ap_state_digest() == renpy.session["qa_post"]
             ap_test_log('qa reload '+repr((ap_state_digest(),renpy.session.get('qa_post'))))
+            ap_test_mode(True)
             renpy.quit()
         renpy.jump('ap_qa_begin')
     config.start_callbacks.append(ap_test_load)
     config.after_load_callbacks.append(ap_after_load)
 
 label ap_qa_begin:
+    $ ap_test_mode(False)
     $ renpy.session['qa_names'] = tuple(actor for actor,npc in academy_distribution_runtime.actors())
     $ renpy.session['qa_pre'] = ap_state_digest()
     $ ap_test_log('qa pre '+renpy.session['qa_pre'])
@@ -55,12 +75,17 @@ label ap_qa_begin:
     $ renpy.quit()
 
 label ap_qa_back:
+    $ ap_test_mode(False, change=False)
+    $ assert ap_state_digest() == renpy.session["qa_pre"]
     $ ap_test_log('qa rollback '+repr((ap_state_digest(),renpy.session['qa_pre'])))
+    $ ap_test_mode(True)
     $ ap_run_hour()
+    $ assert ap_state_digest() == renpy.session["qa_post"]
     $ ap_test_log('qa replay '+repr((ap_state_digest(),renpy.session['qa_post'])))
     $ renpy.pause(0.05, hard=True)
     $ renpy.retain_after_load()
     $ renpy.save('apqa-test')
+    $ ap_test_mode(False)
     $ renpy.session['qa_reload'] = True
     $ renpy.load('apqa-test')
     $ renpy.quit()

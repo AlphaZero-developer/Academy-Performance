@@ -1,6 +1,7 @@
 //! Точки входа ctypes. Все указатели действительны только во время вызова.
 
 mod flags;
+mod history;
 pub(crate) mod layout;
 mod pack;
 mod python;

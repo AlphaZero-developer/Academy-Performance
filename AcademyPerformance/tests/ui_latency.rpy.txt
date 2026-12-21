@@ -1,0 +1,19 @@
+init 999 python hide:
+    import importlib.util
+    import os
+    import sys
+
+    if os.path.samefile(config.basedir, os.environ["AP_QA_ROOT"]):
+        path = os.path.join(config.basedir, "ui_latency.py")
+        spec = importlib.util.spec_from_file_location("ui_latency", path)
+        driver = importlib.util.module_from_spec(spec)
+        sys.modules[spec.name] = driver
+        spec.loader.exec_module(driver)
+        if os.environ.get("UI_SCENARIO"):
+            path = os.path.join(config.basedir, "ui_dialogue.py")
+            spec = importlib.util.spec_from_file_location("ui_dialogue", path)
+            driver = importlib.util.module_from_spec(spec)
+            sys.modules[spec.name] = driver
+            spec.loader.exec_module(driver)
+        config.start_callbacks.append(lambda: renpy.load("qa-current"))
+        config.after_load_callbacks.append(lambda: driver.begin(renpy))

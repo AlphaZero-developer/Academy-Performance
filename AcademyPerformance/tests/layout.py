@@ -5,7 +5,7 @@ import runpy
 from pathlib import Path
 
 PROJECT = Path(__file__).resolve().parents[1]
-BRIDGE = PROJECT.parent / "game" / "academy_performance" / "bridge"
+BRIDGE = PROJECT.parent / "game" / "modifications" / "academy_performance_mod" / "bridge"
 PYTHON = runpy.run_path(str(BRIDGE / "layout.py"))
 RUST = (PROJECT / "src/ffi/layout.rs").read_text(encoding="utf-8")
 
