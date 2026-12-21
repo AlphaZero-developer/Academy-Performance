@@ -6,7 +6,28 @@
 
 **[Скачать мод для Windows x64](https://github.com/AlphaZero-developer/Academy-Performance/releases/latest/download/Academy-Performance-win64.zip)**
 
-## Производительность в версии 0.1.1
+## Производительность 0.1.8
+
+В версии 0.1.8 мод запоминает порядок полей анкет NPC на время подготовки автосохранения. Встроенный менеджер модификаций позволяет включать и выключать мод прямо во время игры.
+
+### Первый разговор в парке
+
+| Сценарий | Запись автосохранения | Самый длинный интервал между кадрами | До первой реплики |
+|---|---:|---:|---:|
+| Новый мир, запуск 1 | 663,8 мс | 755,9 мс | 3,39 с |
+| Новый мир, запуск 2 | 204,7 мс | 349,9 мс | 1,72 с |
+| Тестовый мир с длинной историей, 400 NPC | 763,4 мс | 785,6 мс | 2,37 с |
+
+Каждая строка — отдельный запуск School.exe 0.983 без прогрева, с 12 потоками и отключённым звуком. Время до первой реплики уже включает автосохранение. Результаты двух запусков в новом мире заметно различаются, поэтому по ним нельзя оценить выигрыш от кэша.
+
+### Что ускорил кэш
+
+На одних и тех же игровых данных сравнили обход объектов со штатным чтением полей и с кэшем. Медиана шести проходов снизилась с **16,87 до 12,50 мс** для корневых объектов и с **26,62 до 23,06 мс** для журнала отката.
+
+[Методика, разбивка по этапам и проверка отката](AcademyPerformance/DEVELOPMENT.md#повторяющийся-порядок-полей-страниц)
+
+<details>
+<summary>Архив замеров 0.1.1 — расписания NPC и условия событий</summary>
 
 В сохранении со 145 NPC мод сократил время пересчёта расписания при пропуске часа со 126 до 47 мс.
 
@@ -21,6 +42,8 @@
 В таблице указано время отдельных операций. Проверка 57 условий измерялась за всю серию. Полное время перехода между локациями также зависит от загрузки графики и игровых событий.
 
 [Как проверяли условия событий и возврат в игру после Alt+Tab](AcademyPerformance/DEVELOPMENT.md#проверка-в-schoolexe)
+
+</details>
 
 ## Установка
 
@@ -55,6 +78,28 @@ game/
 ## English
 
 **Academy Performance** reduces the autosave delay before dialogue and speeds up NPC sprite preparation. Text speed and transitions stay unchanged. Only the row background redraws when you hover over a contact. The mod also speeds up NPC scheduling and event selection and helps the game stay responsive after Alt+Tab. Existing saves work with the mod. The Rust DLL is included.
+
+**[Download for Windows x64](https://github.com/AlphaZero-developer/Academy-Performance/releases/latest/download/Academy-Performance-win64.zip)**
+
+### Performance in 0.1.8
+
+Version 0.1.8 caches the field order of NPC records during autosave preparation. You can also toggle the mod in the in-game mod manager while playing.
+
+#### First conversation in the park
+
+| Scenario | Autosave write | Longest frame interval | Time to first line |
+|---|---:|---:|---:|
+| New world, run 1 | 663.8 ms | 755.9 ms | 3.39 s |
+| New world, run 2 | 204.7 ms | 349.9 ms | 1.72 s |
+| Test world with a long history, 400 NPCs | 763.4 ms | 785.6 ms | 2.37 s |
+
+Each row represents a separate cold start of School.exe 0.983 with 12 threads and audio disabled. Time to first line includes the autosave. The two new-world runs varied too much to estimate the cache’s effect on total dialogue latency.
+
+#### Where the cache helped
+
+On the same game data, switching from standard field reads to cached field order reduced median traversal time over six passes from **16.87 to 12.50 ms** for root objects and from **26.62 to 23.06 ms** for the rollback log.
+
+[Methodology, timings by stage and rollback checks (Russian)](AcademyPerformance/DEVELOPMENT.md#повторяющийся-порядок-полей-страниц)
 
 ### Install
 
