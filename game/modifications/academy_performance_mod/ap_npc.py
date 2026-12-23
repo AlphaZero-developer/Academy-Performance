@@ -38,6 +38,7 @@ def attach(store, folder, api, cleanup):
 	replace(cleanup, runtime, "_bind", watch.build(runtime, watched))
 	replace(cleanup, runtime, "_sync_locations", locations.build(runtime))
 	if api is not None:
+		watch.install_roster(runtime, cleanup, api.write_log)
 		window.install(api, cleanup)
 		interface.install(api, cleanup)
 		choice.install(api, cleanup)
@@ -60,6 +61,7 @@ def prepare(store, hooks, folder, threads, log, api):
 	if api is not None:
 		events.install(store, api, hooks)
 	baseline = ar.advance, ar.decision, ar.next_update
+	prepare_batch = diagnostics.measure_ui(log, "schedule batch", Batch, counter="rows")
 
 	@functools.wraps(original)
 	def steps(roster, now, full_roster):
@@ -70,10 +72,9 @@ def prepare(store, hooks, folder, threads, log, api):
 		):
 			return (yield from original(roster, now, full_roster))
 		try:
-			batch = Batch(store, dll, roster, now)
-		except Exception as exc:
+			batch = prepare_batch(store, dll, roster, now)
+		except Exception:
 			stats["errors"] += 1
-			diagnostics.warn(log, "batch fallback", exc)
 			return (yield from original(roster, now, full_roster))
 		if not batch.rows:
 			return (yield from original(roster, now, full_roster))

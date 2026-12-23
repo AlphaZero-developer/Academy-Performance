@@ -1,7 +1,10 @@
 """Проверка и упаковка готового расписания."""
 
+import sys
+
 from ..rules import (
 	DAY,
+	DEFAULT_BREAK,
 	MAX_SLEEP,
 	MIN_SLEEP_DURATION,
 	MIN_SLEEP_NEED,
@@ -10,6 +13,52 @@ from ..rules import (
 )
 from .layout import _CAMPUS, _HOME, _LOCKS, Request, Response
 from .records import _reader
+
+
+def _regular_shift(job, classes):
+	"""Возвращает стандартную смену с целыми часами или None для штатного разбора."""
+	if classes is None or type(job) is not classes.RevertableDict:
+		return None
+	read = _reader(job)
+	if type(read) is not type({}.get):
+		return None
+
+	start = read("start_work")
+	end = read("end_work")
+	places = read("location_for_work")
+	activities = read("what_is_activity")
+	pause = read("break_minutes", DEFAULT_BREAK)
+	if (
+		type(start) is not int or not 0 <= start < 24
+		or type(end) is not int or not 0 <= end <= 24
+		or type(places) is not classes.RevertableList
+		or type(activities) is not classes.RevertableList
+		or read("school_days", False) is not False
+		or type(pause) is not int or pause != DEFAULT_BREAK
+	):
+		return None
+
+	# В списке занятий встречаются вложенные варианты. Как в _work_spec,
+	# для расписания берём только целые коды в исходном порядке.
+	if not places or not all(type(place) is str and place for place in places):
+		return None
+	return {
+		"start": start * 60,
+		"end": min(DAY, (end + 1) * 60),
+		"locations": tuple(places),
+		"activities": tuple(value for value in activities if type(value) is int) or (0,),
+		"school_days": False,
+		"break_minutes": DEFAULT_BREAK,
+	}
+
+
+def _shift(ar, npc, job, room):
+	records = sys.modules.get("academy_npc_records")
+	if records and records._api and getattr(ar._work_spec, "__globals__", None) is vars(ar):
+		regular = _regular_shift(job, records._api.revertable)
+		if regular is not None:
+			return regular
+	return ar._work_spec(npc, {"school_location": room})
 
 
 def prepared(self, buffer, actor, npc, opened, protected, partner):
@@ -47,10 +96,11 @@ def prepared(self, buffer, actor, npc, opened, protected, partner):
 	if room is None:
 		room = self.store.rnpc_classroom(npc)
 	teacher = bool(read("is_this_teacher"))
+	job = read("work_of_RNPCs")
 	work = profile.get("work")
-	if teacher or read("work_of_RNPCs") or work:
+	if teacher or job or work:
 		# При смене графика штатный _profile также сдвигает окно сна.
-		if work != self.ar._work_spec(npc, {"school_location": room}):
+		if work != _shift(self.ar, npc, job, room):
 			return
 	if work and type(work) is not dict:
 		return

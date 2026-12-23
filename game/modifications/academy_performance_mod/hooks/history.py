@@ -168,6 +168,7 @@ def install(api, cleanup, saves, records, inspect=None, native_keys=None):
 		return
 
 	mapping = api.revertable.RevertableDict
+	sequence = getattr(api.revertable, "RevertableList", None)
 	reader = history_candidates.HistoryFields(inspect) if inspect is not None else None
 
 	def keys(value):
@@ -194,7 +195,7 @@ def install(api, cleanup, saves, records, inspect=None, native_keys=None):
 
 		result = _CompleteRecord(records.snapshot_items(value))
 		result["appearance"] = _appearance_defaults(
-			records.snapshot_items(appearance), mapping, records
+			records.snapshot_items(appearance), mapping, records, sequence
 		)
 		return result
 
@@ -217,12 +218,15 @@ def install(api, cleanup, saves, records, inspect=None, native_keys=None):
 		for index, value in enumerate(candidates):
 			if index % 32 == 0:
 				save_frames.checkpoint()
-			if needs_restore(value):
-				fields = instance.source(value)
-			elif id(value.get("appearance")) in old:
-				fields = defaults(instance, value)
-			else:
+			restore = needs_restore(value)
+			if not restore and id(value.get("appearance")) not in old:
 				continue
+			if type(value) is history_candidates.RecordFields:
+				value = value.full()
+			if restore:
+				fields = instance.source(value)
+			else:
+				fields = defaults(instance, value)
 			if isinstance(fields, dict) and not needs_restore(fields):
 				instance.fill(value, fields, root=True)
 

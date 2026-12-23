@@ -18,6 +18,37 @@ fixture = here / "tick.py"
 exec(compile(fixture.read_text(encoding="utf-8"), str(fixture), "exec"))
 
 
+def verify_shifts():
+	from ap_npc.bridge.resident import _regular_shift, _shift
+
+	classes = NS(RevertableDict=dict, RevertableList=list)
+	job = {
+		"start_work": 22,
+		"end_work": 7,
+		"location_for_work": ["park", "cafe", "park"],
+		"what_is_activity": [False, 1, [2], None, 3, 1],
+	}
+	for start in (0, 8, 22, 23):
+		for end in (0, 7, 23, 24):
+			for actions in (job["what_is_activity"], [], [True, "1"]):
+				shift = dict(job, start_work=start, end_work=end, what_is_activity=actions)
+				expected = ar._work_spec({"work_of_RNPCs": shift}, {})
+				actual = _regular_shift(shift, classes)
+				assert actual == expected and list(actual) == list(expected)
+				assert all(type(value) is int for value in actual["activities"])
+
+	for key, value in (
+		("start_work", -1), ("start_work", 24), ("start_work", True),
+		("end_work", 25), ("end_work", 7.5), ("location_for_work", []),
+		("location_for_work", ["", "park"]), ("what_is_activity", None),
+		("school_days", True), ("break_minutes", 10),
+	):
+		shift = {**job, key: value}
+		assert _regular_shift(shift, classes) is None
+		npc = {"work_of_RNPCs": shift}
+		assert _shift(ar, npc, shift, "room") == ar._work_spec(npc, {"school_location": "room"})
+
+
 def fingerprint(obj):
 	return hashlib.sha256(
 		json.dumps(obj, sort_keys=True, ensure_ascii=True, separators=(",", ":")).encode()
@@ -57,4 +88,5 @@ def verify():
 	)
 
 
+verify_shifts()
 verify()

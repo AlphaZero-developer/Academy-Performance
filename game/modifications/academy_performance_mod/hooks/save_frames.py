@@ -1,13 +1,43 @@
-"""Показ отделённой сцены между порциями подготовки автосохранения."""
+"""Копирование отделённой сцены и показ кадров во время автосохранения."""
 
+import functools
 import gc
 import time
 from contextvars import ContextVar
 
 from .. import diagnostics
+from . import replace
 
 _active = ContextVar("academy_save_frames", default=None)
 _BUDGET = 0.024
+_SOFTWARE_BUDGET = 0.040
+
+
+def install_values(api, cleanup, presentation):
+	"""Убирает рекурсию для скалярных полей штатной сцены Ren'Py."""
+	builder = presentation._Builder
+	original = builder.value
+	if getattr(original, "__globals__", None) is not vars(presentation):
+		return
+
+	@functools.wraps(original)
+	def value(self, value, depth=0):
+		# В TransformState сотни строковых ключей. На предельной глубине
+		# оставляем штатное исключение при чтении первого дочернего поля.
+		if type(value) is not dict or depth >= 40:
+			return original(self, value, depth)
+		level = depth + 1
+		return {
+			(key if type(key) is str else self.value(key, level)): (
+				item if item is None or type(item) is float or type(item) is int
+				else self.value(item, level)
+			)
+			for key, item in value.items()
+		}
+
+	replace(cleanup, builder, "value", value)
+	capture = diagnostics.measure_ui(api.write_log, "scene capture", presentation.capture)
+	replace(cleanup, presentation, "capture", capture)
 
 
 def _draw(display, frame):
@@ -36,7 +66,11 @@ class _Frames:
 		self.api = api
 		self.view = view
 		self.present = present
-		self.deadline = time.perf_counter() + _BUDGET
+		# В SW один показ отделённой сцены сам занимает около 30 мс.
+		# Слишком частые показы удваивают время блокировки управления.
+		renderer = getattr(api.display.draw, "info", {}).get("renderer")
+		self.budget = _SOFTWARE_BUDGET if renderer == "sw" else _BUDGET
+		self.deadline = time.perf_counter() + self.budget
 
 	def step(self, force=False):
 		if self.view is None or (not force and time.perf_counter() < self.deadline):
@@ -49,7 +83,7 @@ class _Frames:
 			diagnostics.warn(self.api.write_log, "save presentation", error)
 			return
 		self.view = view
-		self.deadline = time.perf_counter() + _BUDGET
+		self.deadline = time.perf_counter() + self.budget
 
 
 def checkpoint():
@@ -59,9 +93,15 @@ def checkpoint():
 		frames.step()
 
 
+def _middle_due():
+	# После одной отсрочки обходим накопленные объекты до создания копии.
+	# Если подошла полная сборка, оставляем выбор поколения интерпретатору.
+	_, middle, old = gc.get_count()
+	limit, interval, full = gc.get_threshold()
+	return limit > 0 and interval > 0 and middle > interval + 1 and old < full
+
+
 def _young_due():
-	# Даём одну отсрочку старшему поколению. Следующую сборку снова
-	# выбирает CPython, даже если автосохранения идут без обычных кадров.
 	young, middle, _ = gc.get_count()
 	limit, interval, _ = gc.get_threshold()
 	return limit > 0 and young > limit and middle == interval + 1
@@ -71,6 +111,7 @@ def build(api, presentation, runtime):
 	"""Возвращает обёртку подготовки записи для штатного показа Academy Life."""
 	present = diagnostics.measure_ui(api.write_log, "save frame", _present)
 	collect = diagnostics.measure_ui(api.write_log, "save young objects", gc.collect)
+	collect_middle = diagnostics.measure_ui(api.write_log, "save older objects", gc.collect)
 
 	def run(prepare, pause_gc, *args, **kwargs):
 		try:
@@ -93,9 +134,15 @@ def build(api, presentation, runtime):
 		frames = _Frames(api, view, present)
 		token = _active.set(frames)
 		try:
+			if pause_gc and _middle_due():
+				frames.step(force=True)
+				if frames.view is not None:
+					collect_middle(1)
+					frames.step()
+
 			record = prepare(*args, **kwargs)
-			# До возврата prepare в мире могут находиться временные поля.
-			# Сборка с финализаторами допустима только после штатного restore.
+			# Внутри prepare у анкет есть временные поля. Следующая сборка
+			# с финализаторами допустима только после штатного restore.
 			if pause_gc and frames.view is not None and _young_due():
 				frames.step(force=True)
 				collect(0)

@@ -1,10 +1,18 @@
-# Academy Performance 0.1.9
+# Academy Performance 0.1.10
 
 **Academy Life 0.983 · Windows x64** · [English](#english) · [Релизы / Releases](https://github.com/AlphaZero-developer/Academy-Performance/releases)
 
 Мод сокращает паузу при автосохранении перед разговором и ускоряет подготовку спрайтов NPC. Сохраняет скорость появления текста и переходы. При наведении на знакомого обновляется только фон строки. Мод также ускоряет расчёт расписаний и выбор NPC для событий, улучшает отклик окна после Alt+Tab. Подходит для текущих сохранений. Rust уже собран в DLL.
 
 **[Скачать мод для Windows x64](https://github.com/AlphaZero-developer/Academy-Performance/releases/latest/download/Academy-Performance-win64.zip)**
+
+## Что нового в 0.1.10
+
+Ускорены сон, подготовка истории NPC при автосохранении и загрузка графики при первом разговоре. Исправлен сбой программной отрисовки при переходах.
+
+В тестах на 400 NPC по сравнению с 0.1.9 сон на 600 игровых минут сократился с 23,7–24,1 до 18,4–18,8 с. Медиана ожидания ввода при автосохранении снизилась с 818 до 619 мс. Пауза при вводе сохраняется. [Методика замеров](AcademyPerformance/DEVELOPMENT.md).
+
+Для ручной установки скачайте обычную сборку win64. Архив workshop содержит тот же мод с путём от корня игры. Используйте один способ установки.
 
 ## Что нового в 0.1.9
 
@@ -86,6 +94,14 @@ game/
 **Academy Performance** reduces the autosave delay before dialogue and speeds up NPC sprite preparation. Text speed and transitions stay unchanged. Only the row background redraws when you hover over a contact. The mod also speeds up NPC scheduling and event selection and helps the game stay responsive after Alt+Tab. Existing saves work with the mod. The Rust DLL is included.
 
 **[Download for Windows x64](https://github.com/AlphaZero-developer/Academy-Performance/releases/latest/download/Academy-Performance-win64.zip)**
+
+### What's new in 0.1.10
+
+Faster sleep, NPC history preparation during autosaves and graphics loading at the start of conversations. Fixed a software rendering crash during transitions.
+
+With 400 test NPCs, sleeping for 600 in-game minutes took 18.4–18.8 s compared with 23.7–24.1 s in 0.1.9. Median input queue delay during autosave fell from 818 to 619 ms. Input still pauses during saves.
+
+Use the win64 download for manual installation. The workshop archive contains the same files with paths relative to the game root. Use only one installation method.
 
 ### What's new in 0.1.9
 

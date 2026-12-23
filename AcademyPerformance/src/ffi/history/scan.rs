@@ -1,5 +1,5 @@
 //! Пакетный обход до первой анкеты, страницы или объекта с пользовательским кодом.
-use super::{class, Containers, Owned};
+use super::{class, elements, Containers, Owned};
 use crate::ffi::python::*;
 use std::ptr::null_mut;
 
@@ -46,18 +46,23 @@ pub unsafe extern "C" fn ap_history_scan(
 	}
 	let kinds = Containers::read(types);
 	let mut audit = 0;
+	// Корни остаются в pending до возврата в Python. Под GIL потомки
+	// принадлежат этим корням, а стек хранит только заимствованные ссылки.
+	let size = PyList_Size(pending);
+	let mut remaining = size;
+	let mut stack = Vec::new();
 	let mut children = Vec::new();
 
 	loop {
-		let size = PyList_Size(pending);
-		if size <= 0 {
-			return audit;
-		}
-		let value = PyList_GetItem(pending, size - 1);
+		let value = if let Some(item) = stack.pop() {
+			item
+		} else if remaining > 0 {
+			remaining -= 1;
+			PyList_GetItem(pending, remaining)
+		} else {
+			break;
+		};
 		if kinds.leaves.terminal(value) {
-			if PyList_SetSlice(pending, size - 1, size, null_mut()) < 0 {
-				return -1;
-			}
 			continue;
 		}
 
@@ -66,61 +71,61 @@ pub unsafe extern "C" fn ap_history_scan(
 			return -1;
 		}
 		let identity = Owned(address);
-		let known = PySet_Contains(seen, identity.0);
-		if known < 0 {
-			return -1;
+		match PySet_Contains(seen, identity.0) {
+			1 => continue,
+			0 => (),
+			_ => return -1,
 		}
+
 		let kind = class(value);
-		let mapping = kind == kinds.dict || kind == kinds.mapping;
 		let tuple = kind == kinds.leaves.pair_type;
-		if known == 0 {
+		if kind == kinds.dict || kind == kinds.mapping {
 			if kind == kinds.mapping {
 				match PyDict_Contains(pages, identity.0) {
 					0 => (),
-					1 => return audit,
+					1 => {
+						stack.push(value);
+						break;
+					}
 					_ => return -1,
 				}
 			}
-			if mapping {
-				if !kinds.children(value, &mut children) {
-					return audit;
+			if !kinds.children(value, &mut children) || PyDict_Contains(value, record_key) != 0 {
+				if !PyErr_Occurred().is_null() {
+					return -1;
 				}
-				match PyDict_Contains(value, record_key) {
-					0 => (),
-					1 => return audit,
-					_ => return -1,
+				stack.push(value);
+				break;
+			}
+			stack.append(&mut children);
+		} else if tuple || kind == kinds.list || kind == kinds.sequence {
+			let (items, count) = elements(value, tuple);
+			for index in 0..count {
+				if let Some(child) = kinds.leaves.child(*items.offset(index)) {
+					stack.push(child);
 				}
-			} else if !tuple && kind != kinds.list && kind != kinds.sequence {
-				return audit;
 			}
-			if PySet_Add(seen, identity.0) < 0 {
-				return -1;
-			}
+		} else {
+			stack.push(value);
+			break;
 		}
-
-		// Последняя ссылка на контейнер может находиться в самом стеке.
-		Py_IncRef(value);
-		let _owner = Owned(value);
-		if PyList_SetSlice(pending, size - 1, size, null_mut()) < 0 {
+		if PySet_Add(seen, identity.0) < 0 {
 			return -1;
 		}
-		if known != 0 {
-			continue;
-		}
-
 		if kind == kinds.dict || kind == kinds.list {
 			audit = 1;
 		}
-		if mapping {
-			// До публикации ссылок словарь удерживается _owner. При возврате
-			// к Python ни один потомок не попадает в стек раньше владельца.
-			for child in children.drain(..) {
-				if PyList_Append(pending, child) != 0 {
-					return -1;
-				}
-			}
-		} else if kinds.leaves.sequence(value, pending, tuple) < 0 {
+	}
+
+	// Сначала передаём оставшиеся ссылки списку. Удаление прежних
+	// корней может освободить последнего владельца вложенной ветки.
+	for child in stack {
+		if PyList_Append(pending, child) < 0 {
 			return -1;
 		}
 	}
+	if PyList_SetSlice(pending, remaining, size, null_mut()) < 0 {
+		return -1;
+	}
+	audit
 }

@@ -4,12 +4,37 @@ import functools
 import sys
 from collections.abc import Mapping
 
+from .. import diagnostics
 from ..bridge.records import _reader
 from ..scratch import _local
+from . import replace
 
 # Тот же порядок типов задан в ffi/watch.rs.
 _DICT_INDEX = 6
 _MAX_WATCH_DEPTH = 5
+
+
+def install_roster(runtime, cleanup, log):
+	"""Пропускает скалярные листья при первичной подписке на состав NPC."""
+	watch = runtime._watch
+	if getattr(watch, "__globals__", None) is not vars(runtime):
+		return
+
+	@functools.wraps(watch)
+	def subscribe(value, actor, fields=None, depth=0):
+		# Вложенные словари часто содержат только числа и строки. Подклассы
+		# могут иметь собственные ссылки и должны пройти штатную проверку.
+		kind = type(value)
+		if value is None or kind is str or kind is int or kind is float:
+			return
+		if kind is bool or kind is bytes:
+			return
+		return watch(value, actor, fields, depth)
+
+	replace(cleanup, runtime, "_watch", subscribe)
+	roster = diagnostics.measure_ui(log, "NPC roster", runtime.roster)
+	if roster is not runtime.roster:
+		replace(cleanup, runtime, "roster", roster)
 
 
 def build(runtime, watched):

@@ -4,6 +4,8 @@ import ast
 import functools
 from types import CodeType
 
+from . import event_roster
+
 _TOKEN = "_ap_event_candidate_"
 _SUFFIX = " and not npc_id in events_was_in_use_for_rnpcs"
 _SLEEP = "custom_eval(npc_id).get('pregnancy_event', 0) == 1"
@@ -30,7 +32,7 @@ def _template(compiler, condition):
 	return code, code.co_names.index(_TOKEN)
 
 
-def _select(store, template, condition):
+def _select(store, template, condition, roster=None):
 	# В оригинале eval читает имена из store. В частности, отдельный npc_id
 	# в конце условия не является локальной переменной цикла.
 	namespace = vars(store)
@@ -40,13 +42,14 @@ def _select(store, template, condition):
 		names = list(code.co_names)
 	evaluate = store.eval
 	matches = store.list()
-	for actor in store.all_npc_list():
+	actors = roster() if roster is not None else store.all_npc_list()
+	for actor in actors:
 		if actor not in namespace:
 			continue
 		standard = (
 			type(actor) is str
 			and actor.startswith("npc")
-			and actor[3:].isascii()
+			and actor.isascii()
 			and actor[3:].isdigit()
 		)
 		if not standard:
@@ -59,7 +62,7 @@ def _select(store, template, condition):
 
 		# Сохраняем даже повторную попытку после исключения. На первой
 		# могли уже сработать random_func или другие игровые функции.
-		for _ in range(2):
+		for _ in (1, 2):
 			try:
 				# Экран сна проверяет поле у каждого NPC при каждом обновлении.
 				# Читаем живую запись и сохраняем штатный выбор даже при пустом списке.
@@ -89,6 +92,8 @@ def install(store, api, hooks):
 	):
 		return
 
+	roster = event_roster.build(store, api)
+
 	@functools.lru_cache(maxsize=128)
 	def prepare(condition):
 		try:
@@ -101,11 +106,11 @@ def install(store, api, hooks):
 		if type(condition) is not str or store.eval is not api.python.py_eval:
 			return original(condition)
 		if condition == _SLEEP:
-			return _select(store, None, condition)
+			return _select(store, None, condition, roster)
 		if condition.endswith(_SUFFIX):
 			template = prepare(condition)
 			if template is not None:
-				return _select(store, template, condition)
+				return _select(store, template, condition, roster)
 		return original(condition)
 
 	choose._ap_events = True

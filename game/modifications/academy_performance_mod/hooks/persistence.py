@@ -15,12 +15,13 @@ _PRESENTATION = "28cc35785b38c8330880fe604171bcab11af82c6166630bb793cc0e53bfa54c
 _TIME = "857c7e3b7a737eb278a2dbcee2d8c0977a94f8aa0cec440c764cacd236c18a3d"
 
 
-def _frames(api):
+def _frames(api, cleanup):
 	try:
 		import academy_time_presentation as presentation
 		import academy_time_runtime as runtime
 
 		if _known(presentation, "capture", _PRESENTATION) and _known(runtime, "_can_yield", _TIME):
+			save_frames.install_values(api, cleanup, presentation)
 			return save_frames.build(api, presentation, runtime)
 	except (ImportError, OSError, AttributeError) as error:
 		diagnostics.warn(api.write_log, "save presentation", error)
@@ -63,7 +64,7 @@ def install(api, cleanup, dll):
 					background = frozen.install(api, cleanup, saves, dll.history_freeze, records)
 				prepare = serialization.install(
 					api, cleanup, records, codec, prepare, columns, background,
-					_frames(api) if background else None,
+					_frames(api, cleanup) if background else None,
 				)
 			prepare = diagnostics.measure_ui(api.write_log, "save snapshot", prepare)
 			replace(cleanup, saves, "_prepare_save_record", prepare)

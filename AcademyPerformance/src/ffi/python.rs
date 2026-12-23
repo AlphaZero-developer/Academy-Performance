@@ -3,6 +3,22 @@ use std::ffi::c_void;
 pub(super) type Obj = *mut c_void;
 pub(super) const PY_EQ: i32 = 2;
 
+// Заголовок PyObject в обычной сборке CPython 3.12 x64 без Py_TRACE_REFS.
+#[repr(C)]
+pub(super) struct ObjectHeader {
+	pub(super) refcount: isize,
+	kind: Obj,
+}
+
+/// # Safety
+/// Ненулевой объект CPython 3.12 удерживается исходным контейнером под GIL.
+/// Как у Py_TYPE, тип заимствован только до освобождения владельца. Разметку
+/// заголовка проверяет мост до подключения функций обхода.
+#[inline]
+pub(super) unsafe fn class(value: Obj) -> Obj {
+	(*value.cast::<ObjectHeader>()).kind
+}
+
 #[link(name = "libpython3.12", kind = "raw-dylib")]
 extern "C" {
 	pub(super) fn _PyDict_NewPresized(size: isize) -> Obj;
@@ -18,7 +34,6 @@ extern "C" {
 		key: *const std::ffi::c_char,
 		value: Obj,
 	) -> i32;
-	pub(super) fn PyObject_Type(obj: Obj) -> Obj;
 	pub(super) fn Py_DecRef(obj: Obj);
 	pub(super) fn Py_IncRef(obj: Obj);
 	pub(super) fn PyDict_SetItem(dict: Obj, key: Obj, value: Obj) -> i32;

@@ -14,9 +14,33 @@ from contextvars import ContextVar
 from .. import diagnostics
 from . import containers, page_bytes, replace, save_frames
 
-# Ориентир по проверенной длинной истории. При тех же 400 NPC в свежем
-# мире журнал содержит меньше тысячи строк.
+# В тестовом слоте даже при 120 NPC семь тысяч строк журнала содержат
+# больше 340 тысяч элементов. Один счётчик строк недооценивает такой снимок.
 _MIN_HISTORY_ROWS = 11_000
+_MIN_HISTORY_ITEMS = 300_000
+_waiting_for_saves = False
+
+
+def _dense_history(groups):
+	# Pickler запоминает общий список один раз. Для оценки достаточно
+	# размеров уникальных списков, сами поля и значения не читаем.
+	seen = set()
+	items = 0
+	for rows in groups:
+		for row in rows:
+			if type(row) is not tuple or len(row) != 2:
+				continue
+			state = row[1]
+			if type(state) is not list or not state:
+				continue
+			identity = id(state)
+			if identity in seen:
+				continue
+			seen.add(identity)
+			items += len(state)
+			if items >= _MIN_HISTORY_ITEMS:
+				return True
+	return False
 
 
 def _large_history(log):
@@ -24,12 +48,15 @@ def _large_history(log):
 	if type(entries) is not list:
 		return False
 	rows = 0
+	groups = []
 	for entry in entries:
 		objects = getattr(entry, "objects", None)
 		if type(objects) is not list:
 			return False
+		if objects:
+			groups.append(objects)
 		rows += len(objects)
-	return rows >= _MIN_HISTORY_ROWS
+	return rows >= _MIN_HISTORY_ROWS or _dense_history(groups)
 
 
 class _Container:
@@ -99,7 +126,7 @@ def capture(data, api, records, native):
 		kind = type(value)
 		# Имена классов, функций и константы rollback записываются как
 		# ссылки на модуль. Состояние их атрибутов в сохранение не входит.
-		if kind is type or kind is types.FunctionType or value is deleted:
+		if kind is type or kind is types.FunctionType or value is deleted or value is getattr:
 			return value, None
 		if kind is mapping:
 			page = records._page(value)
@@ -114,12 +141,21 @@ def capture(data, api, records, native):
 					fields = records._materialize(value, page)
 				return _Page(kind), (state, fields)
 		if (kind is mapping or kind is sequence) and object.__getstate__(value) is None:
+			# Каждая оболочка остаётся самостоятельной в memo. Пустой итератор
+			# при записи не требует отдельного списка для хранения элементов.
+			if kind is sequence and not list.__len__(value):
+				return _Container(kind), ()
 			return _Container(kind), value
 
 		method = copyreg.dispatch_table.get(kind)
 		parts = method(value) if method is not None else value.__reduce_ex__(5)
 		if type(parts) is not tuple or not 2 <= len(parts) <= 6:
 			return None
+		# Для метода SpriteManager штатный pickle сохраняет getattr и пару
+		# (владелец, имя). Владелец проходит тот же обход и memo, что и сцена.
+		# Привязка метода происходит только при загрузке сохранения.
+		if kind is types.MethodType and method is None and parts[0] is getattr:
+			return _Reduction(), parts
 		# Оболочка связанного метода не является вызываемой фабрикой.
 		# Оставляем такие редукции штатному Pickler в потоке игры.
 		if type(parts[0]) is not type and type(parts[0]) is not types.FunctionType:
@@ -139,19 +175,48 @@ def capture(data, api, records, native):
 	return result[0]
 
 
+def _blocking_flush(original, log):
+	wait = diagnostics.measure_ui(log, "save queue wait", original)
+
+	@functools.wraps(original)
+	def flush(yield_callback=None, *args, **kwargs):
+		global _waiting_for_saves
+		if yield_callback is not None or threading.current_thread() is not threading.main_thread():
+			return original(yield_callback, *args, **kwargs)
+
+		# При загрузке и выходе игра ждёт Queue.join без обработки кадров.
+		# Флаг читает поток записи под тем же GIL, поэтому ContextVar не подходит.
+		previous = _waiting_for_saves
+		_waiting_for_saves = True
+		try:
+			return wait(None, *args, **kwargs)
+		finally:
+			_waiting_for_saves = previous
+
+	return flush
+
+
 class _Stream(io.BytesIO):
 	def write(self, block):
 		# C Pickler удерживает GIL между блоками протокола 5.
 		# На границе блоков даём основному потоку возможность продолжить.
 		size = super().write(block)
-		time.sleep(0.001)
+		if not _waiting_for_saves:
+			time.sleep(0.001)
 		return size
 
 
 def _encode(graph):
 	stream = _Stream()
 	writer = pickle.Pickler(stream, protocol=5)
-	writer.dispatch_table = {}
+	# Оболочки принадлежат снимку. Для них можно сразу вызвать редукцию
+	# без поиска __reduce_ex__ у каждого объекта. Общий copyreg не меняем.
+	writer.dispatch_table = {
+		_Container: _Container.__reduce__,
+		_Dictionary: _Dictionary.__reduce__,
+		_Page: _Page.__reduce__,
+		_Reduction: _Reduction.__reduce__,
+	}
 	writer.dump(graph)
 	return stream.getvalue()
 
@@ -185,12 +250,13 @@ def install(api, cleanup, saves, native, records):
 	if getattr(original, "__globals__", None) is not vars(saves):
 		return None
 	active = ContextVar("academy_auto_record", default=None)
+	large = diagnostics.measure_ui(api.write_log, "autosave history", _large_history)
 	freeze = diagnostics.measure_ui(api.write_log, "autosave capture", capture)
 
 	def select(data):
 		# До complete текущие изменения находятся в mutated. Считаем
 		# строки только после завершения подготовки и очистки журнала.
-		if mode != "1" and not _large_history(data[1]):
+		if mode != "1" and not large(data[1]):
 			return None
 		graph = freeze(data, api, records, native)
 		save_frames.checkpoint()
@@ -212,4 +278,7 @@ def install(api, cleanup, saves, native, records):
 			active.reset(token)
 
 	replace(cleanup, saves, "save_slots", slots)
+	flush = getattr(saves, "flush_saves", None)
+	if getattr(flush, "__globals__", None) is vars(saves):
+		replace(cleanup, saves, "flush_saves", _blocking_flush(flush, api.write_log))
 	return active, select

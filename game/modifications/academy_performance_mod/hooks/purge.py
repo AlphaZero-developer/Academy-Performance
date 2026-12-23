@@ -49,6 +49,13 @@ def install(api, cleanup, rollback, records, reach=None):
 	def dispatch(obj, reachable, wait):
 		scope = active.get()
 		if scope and reachable is scope[1] and wait is None:
+			# В журнале тысячи пустых списков пар. Сам список может быть
+			# целью следующей записи отката, но дочерних ссылок у него нет.
+			if type(obj) is list and not obj:
+				reachable.setdefault(id(obj), obj)
+				if len(reachable) % 128 == 0:
+					save_frames.checkpoint()
+				return
 			save_frames.checkpoint()
 			return compact(obj, reachable, wait)
 		return full(obj, reachable, wait)

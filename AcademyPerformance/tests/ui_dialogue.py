@@ -4,6 +4,7 @@ import hashlib
 import os
 import sys
 import time
+from collections import deque
 from pathlib import Path
 
 from ui_latency import Probe, ROOT, observe, populate, position
@@ -13,6 +14,7 @@ _MENU_WAIT = 1.2
 _GENERATED_SETTLE = 3.5
 _GENERATED_MENU_WAIT = 2.5
 _SETTLE = 0.65
+_CARD_WAIT = 0.1 if os.environ.get("AP_QA_QUICK_CARD") == "1" else _SETTLE
 _TIMEOUT = 20
 _HOUR = 60
 _DAY = 24 * _HOUR
@@ -28,6 +30,38 @@ def _digest(value):
 
 def _minutes(store):
 	return store.hour * _HOUR + store.minute
+
+
+class InputQueue:
+	"""Измеряет ожидание в SDL до чтения события главным циклом Ren'Py."""
+
+	def __init__(self, api):
+		self.events = api.display.core.pygame.event
+		self.kind = self.events.register("AP_SAVE_INPUT")
+		self.pending = deque()
+		interface = type(api.game.interface)
+		for method in ("event_poll", "event_wait"):
+			setattr(interface, method, self.observe(getattr(interface, method)))
+
+	def post(self, stage):
+		"""Ставит метку без привязки к клавише или действию игрока."""
+		event = self.events.Event(self.kind)
+		self.pending.append((stage, time.perf_counter()))
+		self.events.post(event)
+
+	def observe(self, receive):
+		"""Поглощает только метки стенда и сохраняет порядок остальных событий."""
+		def read(interface):
+			event = receive(interface)
+			while event.type == self.kind:
+				now = time.perf_counter()
+				stage, start = self.pending.popleft()
+				delay = round((now - start) * 1000, 3)
+				_probe.stages.setdefault("queue_" + stage + "_ms", []).append(delay)
+				event = receive(interface)
+			return event
+
+		return read
 
 
 def _row(api):
@@ -49,6 +83,7 @@ class Interaction(Probe):
 		self.route = route
 		self.generated = False
 		self.stages = {}
+		self.queue = None
 		self.detached = []
 		self.last_frame = None
 		self.new_trees = 0
@@ -137,12 +172,20 @@ class Interaction(Probe):
 			return
 		self.ready = True
 		self.current_line = self.rendered
-		delay = _SETTLE if self.phase in ("hour", "preview") else _SAY_WAIT
+		delay = _SETTLE if self.phase == "hour" else _SAY_WAIT
+		if self.phase == "preview":
+			delay = _CARD_WAIT
 		self.deadline = end + delay
 
 	def report(self):
 		if not self.ready:
 			raise AssertionError("Нет целевого кадра " + self.phase)
+		if self.queue and self.queue.pending:
+			raise AssertionError("Не все метки автосохранения дошли до цикла событий")
+		if self.queue and self.phase == "greeting":
+			for stage in ("slots", "purge", "dump", "return"):
+				if not self.stages.get("queue_" + stage + "_ms"):
+					raise AssertionError("Нет замера очереди на этапе " + stage)
 		presented = sorted(self.frames + self.detached)
 		self.write(
 			dict(
@@ -223,7 +266,9 @@ class Interaction(Probe):
 			if self.generated:
 				self.write(dict(stages=self.stages))
 				return self.api.quit()
-			if not self.repeated:
+			# В малых популяциях у первого доступного NPC после приветствия
+			# может открыться выбор. Для замера очереди достаточно первой реплики.
+			if not self.repeated and not self.queue:
 				return self.measure("narration1", _ADVANCE)
 		if self.phase == "narration1":
 			return self.measure("narration2", _ADVANCE)
@@ -273,6 +318,13 @@ def generated(api):
 def _measure_save(api):
 	import academy_npc_persistence as saves
 
+	if os.environ.get("AP_QA_INPUT") == "1":
+		# В repeat_saves весь цикл выполняется внутри одного periodic_callback.
+		# До выхода из него Ren'Py не может прочитать ни одной метки.
+		if os.environ.get("AP_QA_REPEAT_SAVES") == "1":
+			raise ValueError("Для AP_QA_INPUT отключите AP_QA_REPEAT_SAVES")
+		_probe.queue = InputQueue(api)
+
 	def measure(owner, attribute, name):
 		original = getattr(owner, attribute)
 
@@ -280,11 +332,17 @@ def _measure_save(api):
 			if _probe.phase != "greeting" or _probe.started is None:
 				return original(*args, **kwargs)
 
+			if _probe.queue and name in ("slots", "purge", "dump"):
+				_probe.queue.post(name)
 			start = time.perf_counter()
 			cpu_start = time.thread_time()
 			result = original(*args, **kwargs)
 			cpu = time.thread_time() - cpu_start
 			elapsed = time.perf_counter() - start
+			if _probe.queue and name == "slots":
+				_probe.queue.post("return")
+			if name == "record":
+				_probe.stages["record_type"] = type(result).__name__
 
 			# Разрешение счётчика CPU в Windows ниже, чем у perf_counter.
 			# Разницу нельзя приписывать конкретному источнику ожидания.

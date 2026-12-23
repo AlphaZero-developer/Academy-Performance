@@ -34,23 +34,26 @@ elif ROUTE == "park":
 
 
 def populate(api):
-	"""Создаёт 400 записей из шаблонов слота и сверяет индекс после штатного тика."""
+	"""Создаёт тестовые записи из шаблонов слота и сверяет индекс после штатного тика."""
+	count = int(os.environ.get("AP_QA_NPCS", "400"))
+	if count not in (120, 200, 300, 400) and not (count == 5000 and ROUTE == "schedule"):
+		raise ValueError("Unsupported test population")
 	store = api.store
 	api.random.reset()
 	api.random.seed(123456)
 	runtime = store.academy_distribution_runtime
 	templates = [npc for _, npc in runtime.actors() if type(npc.get("id_npc")) is int]
-	for number in range(1, 401):
+	for number in range(1, count + 1):
 		record = copy.deepcopy(templates[(number - 1) % len(templates)])
 		record.pop("_routine_state", None)
 		record.update(id_npc=number, romantic_partner=0, npc_activity=0)
 		setattr(store, "npc" + str(number), record)
-	store.number_npc_max = 400
+	store.number_npc_max = count
 	store.procent_npc_generate = 100
 	store.list_for_doesnt_show_RNPCs = store.list(store.quest_giver_list)
 	runtime.reset()
 	store.rnpc_routine_tick()
-	assert len(runtime.actors()) == 400
+	assert len(runtime.actors()) == count
 
 
 def actions(action):
@@ -410,6 +413,27 @@ class HoverProbe(Probe):
 			self._select(pos)
 
 
+def compare_rosters(api, output):
+	"""Сверяет имена и RNG с игрой до открытия меню сна на отдельном стенде."""
+	from ap_npc.hooks.event_roster import build
+
+	store = api.store
+	roster = build(store, api)
+	assert roster is not None
+	original = store.all_npc_list
+	expected = original()
+	assert type(roster()) is type(expected)
+	for method in (original, roster, roster, original) * 6:
+		state = api.random.getstate()
+		start = time.perf_counter_ns()
+		actual = method()
+		elapsed = (time.perf_counter_ns() - start) / 1e6
+		assert actual == expected and api.random.getstate() == state
+		with output.open("a", encoding="utf8") as file:
+			mode = "original" if method is original else "mod"
+			print("roster", mode, len(actual), round(elapsed, 3), file=file)
+
+
 def begin_sleep(api):
 	"""Открывает штатный экран сна после загрузки комнаты и измеряет шкалу времени."""
 	import academy_ui_runtime as ui
@@ -420,6 +444,8 @@ def begin_sleep(api):
 	store = api.store
 	output = ROOT / (os.environ["UI_TAG"] + ".txt")
 	assert not output.exists()
+	if os.environ.get("AP_QA_ROSTER") == "1":
+		compare_rosters(api, output)
 	commit = ui.SleepSession.commit
 	progress = ui.SleepSession.progress
 	render = ui.SleepProgress.render
@@ -488,7 +514,12 @@ def begin_sleep(api):
 	def tick():
 		nonlocal ready, click
 		if done:
-			write("return", round(time.perf_counter() - started, 3))
+			now = time.perf_counter()
+			write("return", round(now - started, 3))
+			# Последняя отрисовка часто идёт уже после завершения commit.
+			# Без неё у нас нет точки отсчёта для задержки полной шкалы.
+			if full is not None:
+				write("after_full", round(now - full, 3))
 			return api.quit()
 		if click is not None and time.perf_counter() >= click:
 			click = None
@@ -521,10 +552,85 @@ def begin_sleep(api):
 	api.jump("sleep" if menu else "home")
 
 
+def _working_set():
+	"""Рабочий набор текущего процесса School.exe на Windows x64 в МиБ."""
+	import ctypes
+
+	# В PROCESS_MEMORY_COUNTERS два первых DWORD занимают один size_t.
+	counters = (ctypes.c_size_t * 12)()
+	process = ctypes.c_void_p(-1)
+	query = ctypes.windll.psapi.GetProcessMemoryInfo
+	if not query(process, ctypes.byref(counters), ctypes.sizeof(counters)):
+		raise ctypes.WinError()
+	return round(counters[2] / (1024 * 1024), 2)
+
+
+def measure_schedule(api):
+	"""Сверяет прямые переходы или неделю почасовых тиков на отдельной копии игры."""
+	import gc
+
+	assert ROOT.resolve() in Path(api.config.savedir).resolve().parents
+	output = ROOT / (os.environ["UI_TAG"] + ".jsonl")
+	store = api.store
+	runtime = store.academy_distribution_runtime
+	populate(api)
+	started = {}
+	collected = Counter()
+
+	def note(phase, info):
+		generation = info["generation"]
+		if phase == "start":
+			started[generation] = time.perf_counter_ns()
+		elif generation in started:
+			collected[generation] += time.perf_counter_ns() - started.pop(generation)
+
+	offset = 0
+	intervals = (60, 60, 1440, 10080)
+	if os.environ.get("AP_QA_HOURLY") == "1":
+		intervals = (60,) * (7 * 24)
+	with output.open("x", encoding="utf8") as file:
+		for delta in intervals:
+			# normalized_clock возвращает календарь к исходной точке.
+			# Для следующего тика смещение отсчитывается от начала серии.
+			offset += delta
+			store.minute += offset
+			with store.academy_time_runtime.normalized_clock(store):
+				roster = store.rnpc_runtime_roster()
+				collected.clear()
+				gc.callbacks.append(note)
+				try:
+					cpu = time.process_time_ns()
+					start = time.perf_counter_ns()
+					store.rnpc_routine_tick(roster, full_roster=True)
+					elapsed = time.perf_counter_ns() - start
+					cpu = time.process_time_ns() - cpu
+				finally:
+					gc.callbacks.remove(note)
+
+				rows = [
+					(actor, npc.get("location_npc"), npc.get("activity"),
+						npc.get("_routine_state"), runtime._due.get(actor), npc.get("npc_activity"),
+						npc.get("is_sleeping"), npc.get("_routine_fatigue"))
+					for actor, npc in runtime.actors()
+				]
+				payload = json.dumps((rows, api.random.getstate()), sort_keys=True, default=str)
+				result = dict(
+					count=len(rows), minutes=delta, elapsed_ms=elapsed / 1e6, cpu_ms=cpu / 1e6,
+					rss_mib=_working_set(),
+					gc_ms=[collected[i] / 1e6 for i in range(3)],
+					digest=hashlib.sha256(payload.encode()).hexdigest(),
+				)
+				print(json.dumps(result), file=file, flush=True)
+			store.minute -= offset
+	api.quit()
+
+
 def begin(api):
 	"""Запускает сценарий из комнаты после загрузки копии qa-current."""
 	if ROUTE == "sleep":
 		return begin_sleep(api)
+	if ROUTE == "schedule":
+		return measure_schedule(api)
 	mode = os.getenv("UI_MODE")
 	if mode == "paired":
 		select_mode(api, False)

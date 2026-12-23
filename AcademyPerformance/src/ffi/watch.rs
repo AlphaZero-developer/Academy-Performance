@@ -13,6 +13,8 @@ const DICT: isize = 6;
 const LIST: isize = 7;
 const FIRST_SCALAR: isize = 8;
 const LAST_SCALAR: isize = 13;
+// График работы, набор смен и описание смены. Списки реплик идут ниже.
+const WORK_LEVELS: usize = 3;
 
 struct Registry {
 	keys: Obj,
@@ -30,18 +32,13 @@ impl Registry {
 	}
 
 	/// # Safety
-	/// value заимствовано у живого словаря. PyObject_Type возвращает новую ссылку.
+	/// Список или словарь удерживает value под GIL до конца сравнения типов.
 	unsafe fn matches(&self, value: Obj, first: isize, last: isize) -> bool {
 		if value.is_null() {
 			return false;
 		}
-		let class = PyObject_Type(value);
-		if class.is_null() {
-			return false;
-		}
-		let ok = (first..=last).any(|i| class == self.key(i));
-		Py_DecRef(class);
-		ok
+		let kind = class(value);
+		(first..=last).any(|i| kind == self.key(i))
 	}
 
 	/// # Safety
@@ -76,18 +73,26 @@ impl Registry {
 
 	/// # Safety
 	/// Проверяем только точные типы, которыми управляет Ren’Py. В рабочей
-	/// анкете встречаются списки локаций и реплик. Во время PyDict_Next
-	/// нет изменения словаря. Любая иная вложенность остаётся в Python.
-	unsafe fn flat_dict(&self, dict: Obj, allow_lists: bool) -> bool {
+	/// анкете встречаются списки локаций и реплик. Под GIL родитель удерживает
+	/// потомков до завершения PyDict_Next. На каждом уровне проверяем подписку
+	/// и отсутствие страницы. Ограничение глубины исключает повторный обход цикла.
+	unsafe fn checked_dict(&self, dict: Obj, levels: usize) -> bool {
 		if !self.matches(dict, DICT, DICT) || !self.watched(dict, STATS) {
 			return false;
 		}
 		let mut pos = 0;
 		let mut item = null_mut();
 		while PyDict_Next(dict, &mut pos, null_mut(), &mut item) != 0 {
-			if !(self.matches(item, FIRST_SCALAR, LAST_SCALAR)
-				|| allow_lists && self.flat_list(item, STATS))
-			{
+			if self.matches(item, FIRST_SCALAR, LAST_SCALAR) {
+				continue;
+			}
+			if levels == 0 {
+				return false;
+			}
+			if self.flat_list(item, STATS) {
+				continue;
+			}
+			if levels == 1 || !self.checked_dict(item, levels - 1) {
 				return false;
 			}
 		}
@@ -139,8 +144,8 @@ pub unsafe extern "C" fn ap_watched(
 	let birthday = get(BIRTHDAY);
 	let ok = (work.is_null()
 		|| registry.matches(work, FIRST_SCALAR, LAST_SCALAR)
-		|| registry.flat_dict(work, true))
-		&& registry.flat_dict(stats, false)
+		|| registry.checked_dict(work, WORK_LEVELS))
+		&& registry.checked_dict(stats, 0)
 		&& registry.flat_list(birthday, BIRTHDAY)
 		&& registry.watched(get(APPEARANCE), APPEARANCE);
 	if !PyErr_Occurred().is_null() {

@@ -1,5 +1,5 @@
 //! Частный обход при очистке rollback. Незнакомую ветку целиком обрабатывает Python.
-use super::{class, Containers, Owned};
+use super::{class, elements, Containers, Owned};
 use crate::ffi::python::*;
 use std::ptr::null_mut;
 
@@ -73,15 +73,13 @@ impl Walk {
 			if !self.mapping(value, depth + 1) {
 				return false;
 			}
-		} else if kind == self.kinds.list || kind == self.kinds.sequence {
-			for i in 0..PyList_Size(value) {
-				if !self.push(PyList_GetItem(value, i), depth + 1) {
-					return false;
-				}
-			}
-		} else if kind == self.kinds.leaves.pair_type {
-			for i in 0..PyTuple_Size(value) {
-				if !self.push(PyTuple_GetItem(value, i), depth + 1) {
+		} else if kind == self.kinds.list
+			|| kind == self.kinds.sequence
+			|| kind == self.kinds.leaves.pair_type
+		{
+			let (items, size) = elements(value, kind == self.kinds.leaves.pair_type);
+			for i in 0..size {
+				if !self.push(*items.offset(i), depth + 1) {
 					return false;
 				}
 			}

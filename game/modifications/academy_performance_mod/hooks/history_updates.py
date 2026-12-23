@@ -1,11 +1,15 @@
 """Временные замены записей rollback на время сериализации."""
 
 from . import save_frames
-from .history_candidates import DeferredFields, _read_fields, is_record
+from .history_candidates import (
+	DeferredFields, RecordFields, _read_fields, empty_state, is_record, state_sequence,
+)
 from .history_check import string_keys
 
 
 def _complete(snapshot, fields, default, keys):
+	if type(fields) is RecordFields:
+		fields = fields.full()
 	if is_record(fields):
 		source = snapshot.source(fields)
 		root = True
@@ -33,6 +37,8 @@ def _pending_states(snapshot, states, check, keys):
 			save_frames.checkpoint()
 		if fields is None:
 			continue
+		if type(fields) is RecordFields and fields.expanded is not None:
+			fields = fields.expanded
 		default = snapshot.defaults.get(id(fields)) or snapshot.defaults.get(id(obj))
 		if default is None:
 			yield row
@@ -55,12 +61,13 @@ def _pending_states(snapshot, states, check, keys):
 
 
 def _pending_mutations(snapshot, saves, mutations, check, keys, reader):
+	sequence = state_sequence(snapshot.renpy)
 	for row in mutations:
 		identity, mutation = row
 		if mutation is None:
 			continue
 		reference, state = mutation
-		if type(state) is list and not state and identity not in snapshot.defaults:
+		if identity not in snapshot.defaults and empty_state(state, sequence):
 			yield row
 			continue
 		default = snapshot.defaults.get(identity)

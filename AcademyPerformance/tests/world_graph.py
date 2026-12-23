@@ -276,11 +276,16 @@ def check_purge():
 
 	expected = run(rows)
 	assert expected == [id(first), id(second)]
+	empty = []
+	through_empty = [(second, []), (empty, [("child", second)]), (first, empty)]
+	chain = run(through_empty)
+	assert chain == [id(first), id(empty), id(second)]
 	calls = []
 	run(rows, lambda: calls.append(1))
 	with ExitStack() as cleanup:
 		purge.install(api, cleanup, engine, None)
 		assert run(rows) == expected
+		assert run(through_empty) == chain
 		assert run([(0, []), (root["history"][0], [])]) == [id(0), id(root["history"][0])]
 		actual = []
 		assert run(rows, lambda: actual.append(1)) == expected
@@ -324,6 +329,26 @@ def check_snapshot():
 		)
 		batch = snapshot.build(records, dll.history_children, dll.history_scan)
 		assert snapshot.containers.standard_views(records, Mapping, Sequence)
+		kinds = snapshot.containers.scan_types(Mapping, Sequence)
+
+		# Владелец вложенных контейнеров может жить только в стеке. При
+		# остановке остаются все соседи, но ни один потомок самой анкеты.
+		first = Mapping(id_npc=1, gender_npc=1)
+		second = Mapping(id_npc=2, gender_npc=2)
+		last = Mapping(id_npc=3, gender_npc=1, child=first)
+		pending = [first, [{"next": second, "tail": [last]}], (), 0]
+		seen = set()
+		assert dll.history_scan(pending, seen, pages, kinds, "id_npc") == 1
+		assert list(map(id, pending)) == list(map(id, (first, second, last)))
+		assert len(seen) == 4 and id(last) not in seen
+		assert dll.history_scan(pending, seen, pages, kinds, "id_npc") == 0
+		assert list(map(id, pending)) == list(map(id, (first, second, last)))
+
+		# Частично прочитанный словарь с нестандартным ключом остаётся целым.
+		mixed = {"left": first, ("right", 1): second}
+		pending = [Sequence([first, mixed])]
+		assert dll.history_scan(pending, set(), pages, kinds, "id_npc") == 0
+		assert list(map(id, pending)) == [id(first), id(mixed)]
 
 		root = fixture()
 		pairs = [("name", "a"), ("active", True), ("count", 0), ("empty", None)]
@@ -452,6 +477,46 @@ def check_page_order():
 		assert not cache.matches(valid)
 
 
+def check_page_sizes():
+	import academy_npc_records as records
+	from ap_npc.hooks.page_bytes import PageBytes, _page_size
+
+	class Text(str):
+		pass
+
+	for fields, scalar in (
+		({}, True),
+		({"ключ": "😀", "": 2 ** 129, "x": False, "y": -3.25, "z": None}, True),
+		({"x": Text("test")}, False),
+		({Text("key"): "test"}, False),
+		({"extra": []}, False),
+		({1: None}, False),
+	):
+		size = sys.getsizeof(fields) + sum(
+			sys.getsizeof(k) + sys.getsizeof(v) for k, v in fields.items()
+		)
+		assert _page_size(fields) == (size, scalar)
+
+	cache = PageBytes(lambda message: None, records)
+	limit = records._MAX_BYTES
+	try:
+		for fields in ({"x": "тест", "y": 2}, {"x": [1], "y": 2}):
+			blob = cache.compress(pickle.dumps(fields, protocol=4), 1)
+			page = SimpleNamespace(blob=blob, order=("y", "x", "z"), deleted={"y", "z"})
+			for records._MAX_BYTES in (1, limit):
+				records.trim()
+				expected = records._materialize({"y": 0, "new": None}, page)
+				size = records._decoded_bytes
+				records.trim()
+				actual = cache.materialize(records, {"y": 0, "new": None}, page)
+				assert list(actual.items()) == list(expected.items())
+				assert records._decoded_bytes == size
+				assert (blob in cache._sizes) == (size > 0 and type(fields["x"]) is str)
+	finally:
+		records._MAX_BYTES = limit
+		records.trim()
+
+
 def check_page_bytes():
 	import pickle
 	import zlib
@@ -476,7 +541,10 @@ def check_page_bytes():
 		assert cache.decompress(blob, 15) == raw
 		assert cache.crc32(raw) == zlib.crc32(raw)
 		cost = len(raw) + len(blob)
-		assert cache.compress(raw, 1) == blob and cache._size == cost
+		assert cache.compress(bytes(bytearray(raw)), 1) is blob and cache._size == cost
+		assert cache.compress(raw, 9) == zlib.compress(raw, 9)
+		assert cache.compress(raw, level=1) == blob
+		assert cache._compressed == {raw: blob}
 
 		# Внутренний LRU игры определяет, когда создаётся новый словарь.
 		records.trim()
@@ -525,13 +593,16 @@ def check_page_bytes():
 		for index in range(page_bytes._MAX_ENTRIES):
 			cache.compress(index.to_bytes(4, "little"), 1)
 		assert len(cache._entries) == page_bytes._MAX_ENTRIES and blob not in cache._entries
+		assert raw not in cache._compressed
 		assert blob not in cache._sizes
 		assert cache.decompress(blob) == raw
 		for index in range(5):
 			cache.compress(bytes([index]) * (page_bytes._MAX_BYTES // 3), 1)
 		assert len(cache._entries) == 2 and cache._size <= page_bytes._MAX_BYTES
+		assert cache._compressed == {value: key for key, value in cache._entries.items()}
 		callbacks[0]()
 		assert cache._size == 0 and not cache._entries and not cache._sizes
+		assert not cache._compressed
 		try:
 			cache.decompress(b"invalid")
 		except zlib.error:
@@ -691,10 +762,50 @@ def check_page_copy():
 		source.clear()
 		page.clear()
 		child.append(1)
-		result, shared = pickle.loads(frozen._encode(graph))
+		encoded = frozen._encode(graph)
+		assert encoded == pickle.dumps(graph, protocol=5)
+		result, shared = pickle.loads(encoded)
 		assert type(result) is Mapping and list(result) == [key, "flag", "live"]
 		assert result[key] is None and result["flag"] is False
 		assert result["live"] is result.extra is shared and shared == [0]
+
+
+def check_blocking_flush():
+	"""Только основной поток без обратного вызова отменяет паузы записи."""
+	from concurrent.futures import ThreadPoolExecutor
+	from contextlib import ExitStack
+	from ap_npc.hooks import frozen, replace
+
+	sleeps = []
+	stream = frozen._Stream()
+
+	def original(callback=None, report_errors=True, retry_errors=True):
+		if callback is not None:
+			callback()
+		if threading.current_thread() is threading.main_thread():
+			pool.submit(stream.write, b"a").result()
+		else:
+			stream.write(b"b")
+		if not retry_errors:
+			assert not report_errors
+			raise OSError("test")
+		return frozen._waiting_for_saves
+
+	with ExitStack() as cleanup, ThreadPoolExecutor(max_workers=1) as pool:
+		replace(cleanup, frozen, "time", SimpleNamespace(sleep=sleeps.append))
+		flush = frozen._blocking_flush(original, lambda message: None)
+		assert flush() and not sleeps
+		assert not flush(yield_callback=lambda: stream.write(b"c"))
+		assert not pool.submit(flush).result()
+		assert sleeps == [0.001] * 3
+		try:
+			flush(None, False, retry_errors=False)
+			raise AssertionError("Missing flush error")
+		except OSError:
+			pass
+		assert not frozen._waiting_for_saves
+		assert stream.getvalue() == b"acaba"
+		assert stream.write(b"x") == 1 and len(sleeps) == 4
 
 
 def check_frozen():
@@ -711,23 +822,46 @@ def check_frozen():
 	entries.append(SimpleNamespace(objects=(None,)))
 	assert not frozen._large_history(log)
 
+	# Небольшой журнал с длинными состояниями тоже дорог для Pickler.
+	state = [("field", 1)] * 100
+	log.log = [
+		SimpleNamespace(objects=[(object(), state.copy()) for _ in range(1500)])
+		for _ in range(2)
+	]
+	assert frozen._large_history(log)
+	log.log[0].objects.pop()
+	log.log[0].objects.append(log.log[1].objects[0])
+	assert not frozen._large_history(log)
+	log.log[0].objects.append((None, tuple(state)))
+	assert not frozen._large_history(log)
+	log.log[0].objects.append((None, state))
+	log.log.append(SimpleNamespace(objects=None))
+	assert not frozen._large_history(log)
+
 	dll, _ = open_library(GAME / "modifications/academy_performance_mod")
-	api = SimpleNamespace(revertable=SimpleNamespace(
-		RevertableDict=Mapping, RevertableList=Sequence,
-	))
+	api = SimpleNamespace(
+		revertable=SimpleNamespace(RevertableDict=Mapping, RevertableList=Sequence),
+		write_log=lambda message: None,
+	)
 	records = SimpleNamespace(_page=lambda value: None)
 	npc = Mapping(name="before", missing=None, empty=Sequence(), number=0)
+	npc["same"] = npc["empty"]
+	npc["different"] = Sequence()
 	history = Sequence([npc, npc])
 	npc["history"] = history
 	cycle = (history,)
 	history.append(cycle)
 	entry = HistoryEntry()
 	entry.objects = [(npc, [("history", history)])]
+	# Обработчик сцены ссылается на тот же объект, которому принадлежит.
+	entry.callback = entry.__getstate__
+	entry.alias = entry.callback
 	key = (1, 2, 3)
 	data = ({key: entry}, cycle, key, npc)
 	graph = frozen.capture(data, api, records, dll.history_freeze)
 	assert graph is not None
 	npc["name"] = "after"
+	npc["empty"].append("after")
 	history.clear()
 	entry.objects.clear()
 
@@ -745,15 +879,22 @@ def check_frozen():
 		assert isinstance(pool.submit(task.write_file, "test").exception(), OSError)
 		pool.submit(task.write_file, "test").result()
 	assert writes[0] is writes[1] and task.graph is None
+	assert record.log == pickle.dumps(graph, protocol=5)
 	assert b"ap_npc" not in record.log
 	root, loop, old_key, old = pickle.loads(record.log)
 	assert next(iter(root)) is old_key
 	assert old["name"] == "before" and old["missing"] is None
 	assert type(old) is Mapping and type(old["empty"]) is Sequence
+	assert old["same"] is old["empty"] and old["different"] is not old["empty"]
+	old["different"].append(1)
+	assert not old["empty"]
 	assert old["number"] == 0 and not old["empty"]
 	assert old["history"] is loop[0] and loop[0][2] is loop
 	assert loop[0][0] is loop[0][1] is old
 	assert root[key].objects[0][1][0][1] is loop[0]
+	assert root[key].callback is root[key].alias
+	assert root[key].callback.__self__ is root[key]
+	assert root[key].callback()["objects"][0][0] is old
 
 
 def check_history_columns():
@@ -883,6 +1024,135 @@ def check_history():
 		return [value for obj, value in entry.objects]
 
 	assert restore_case(False) == restore_case(True) == [2, 1, 5]
+
+
+def check_record_fields():
+	"""Сверяет значения, порядок, общие ссылки и замену схемы в журнале."""
+	from ap_npc.bridge.library import open_library
+	from ap_npc.hooks.history_candidates import HistoryFields, RecordFields, _read_fields
+	from ap_npc.hooks import history_check
+
+	dll, _ = open_library(GAME / "modifications/academy_performance_mod")
+	reader = HistoryFields(dll.history_fields)
+	log = object()
+	reader.begin(log)
+	appearance = {"strands_the_front": 0, "preferences": [], "type_body_in_male": None}
+	rows = [(str(index), index) for index in range(32)]
+	rows.extend([
+		("id_npc", 1), ("gender_npc", 2), ("appearance", None),
+		("id_npc", 7), ("gender_npc", 1), ("appearance", appearance), ("other", appearance),
+	])
+	initial = stock._snapshot_state(rows)
+	first = _read_fields(rows, stock, reader)
+	assert type(first) is RecordFields and first.expanded is None
+	assert first["id_npc"] == 7 and first["gender_npc"] == 1
+	assert not history_check.needs_restore(first)
+	reader.begin(log)
+	rows[-2] = ("appearance", {})
+	second = _read_fields(rows, stock, reader)
+	assert history_check.needs_restore(second)
+	assert first.full() is first.full() and type(first.full()) is dict
+	assert list(first.full().items()) == list(initial.items())
+	assert first.full()["other"] is first.full()["appearance"] is appearance
+	assert list(second.full().items()) == list(dict(rows).items())
+	rows.reverse()
+	reversed_fields = _read_fields(rows, stock, reader)
+	assert reversed_fields["id_npc"] == 1 and reversed_fields["appearance"] is None
+	assert list(reversed_fields.full().items()) == list(dict(rows).items())
+	for name in ("i", ""):
+		rows[-1] = (name, True)
+		assert _read_fields(rows, stock, reader) == stock._snapshot_state(rows)
+	for missing in ("gender_npc", "appearance"):
+		partial = [pair for pair in rows if pair[0] not in (missing, "")]
+		assert _read_fields(partial, stock, reader) == stock._snapshot_state(partial)
+	reader.begin(object())
+	assert not reader.by_size and not reader.previous
+
+
+def check_record_recovery():
+	"""Сравнивает дополнение неполной анкеты и восстановление после ошибки записи."""
+	from contextlib import ExitStack
+	import academy_npc_records as records
+	from ap_npc.bridge.library import open_library
+	from ap_npc.hooks import history_check, replace
+
+	dll, _ = open_library(GAME / "modifications/academy_performance_mod")
+
+	def run(optimized):
+		body = Mapping(preferences=[])
+		root = Mapping(id_npc=1, gender_npc=1, appearance=body)
+		pairs = [(str(i), i) for i in range(32)] + list(root.items())
+		entry = SimpleNamespace(stores={}, objects=[(root, pairs)])
+		log = SimpleNamespace(log=[entry], current=entry, complete=lambda flag: None, mutated={})
+		api = SimpleNamespace(
+			game=SimpleNamespace(log=log),
+			revertable=SimpleNamespace(RevertableDict=Mapping, RevertableList=Sequence),
+			store=SimpleNamespace(
+				_npc_store_items=lambda: [],
+				_npc_needs_restore=history_check.needs_restore,
+			),
+			write_log=print,
+		)
+
+		def source(instance, value):
+			assert type(value) is dict and value["31"] == 31
+			return dict(value, appearance=dict(body, strands_the_front=0, type_body_in_male=None))
+
+		with ExitStack() as cleanup:
+			replace(cleanup, stock, "_legacy_graph_dirty", False)
+			replace(cleanup, stock, "_legacy_graph_unsafe", False)
+			replace(cleanup, stock, "_legacy_graph_records", [])
+			replace(cleanup, stock, "_prune_derived_history", lambda api: None)
+			replace(cleanup, stock, "_store_roots", lambda api: {})
+			replace(cleanup, stock._PortableNpcSnapshot, "source", source)
+			if optimized:
+				replace(cleanup, history_check, "select", lambda original, *_: original)
+				history.install(api, cleanup, stock, records, dll.history_fields)
+			try:
+				with stock._portable_npc_snapshot(api):
+					state = entry.objects[0][1]
+					assert state is not pairs and dict(state)["appearance"] is body
+					assert "type_body_in_male" in body
+					result = list(dict(state)), list(body.items())
+					raise OSError("test")
+			except OSError as error:
+				assert str(error) == "test"
+			assert entry.objects[0][1] is pairs and body == {"preferences": []}
+			return result
+
+	assert run(False) == run(True)
+
+
+def check_empty_state():
+	"""Пустое хранилище списка не исключает логические пары у чужого типа."""
+	from ap_npc.hooks.history_candidates import empty_state, state_sequence
+
+	api = SimpleNamespace(revertable=SimpleNamespace(RevertableList=Sequence))
+	assert state_sequence(api) is Sequence
+	assert empty_state([], None)
+	assert empty_state(Sequence(), Sequence)
+	assert not empty_state(Sequence([("id_npc", 1)]), Sequence)
+	assert not empty_state(Sequence(), None)
+	with_keys = Sequence()
+	with_keys.keys = lambda: ()
+	assert not empty_state(with_keys, Sequence)
+
+	class Pairs(Sequence):
+		def __iter__(self):
+			yield "id_npc", 1
+
+	class Keys(Sequence):
+		def keys(self):
+			return ("id_npc",)
+
+		def __getitem__(self, key):
+			return 1
+
+	for kind in (Pairs, Keys):
+		value = kind()
+		api.revertable.RevertableList = kind
+		assert not empty_state(value, state_sequence(api))
+		assert stock._snapshot_state(value) == {"id_npc": 1}
 
 
 def check_deferred_history():
@@ -1023,6 +1293,21 @@ def check_flat_fields():
 		_getitem=Mapping.__getitem__,
 	)
 	runtime = SimpleNamespace(_watches={}, _appearance_watches={})
+	empty = Sequence()
+	items = {"left": empty, "right": empty, "other": Sequence(), "nested": [empty]}
+	fields = history_fields.defaults(items.items(), Mapping, records, Sequence)
+	assert type(fields["left"]) is Sequence and fields["left"] is not empty
+	assert fields["left"] is fields["right"] is fields["nested"][0]
+	assert fields["other"] is not fields["left"]
+	empty.extra = [1]
+	assert history_fields._empty_list(empty, Sequence) is None
+	fields = history_fields.defaults(items.items(), Mapping, records, Sequence)
+	assert fields["left"].extra == [1] and fields["left"].extra is not empty.extra
+	del empty.extra
+	empty.append(empty)
+	assert history_fields._empty_list(empty, Sequence) is None
+	fields = history_fields.defaults(items.items(), Mapping, records, Sequence)
+	assert fields["left"][0] is fields["left"]
 	source = Mapping((str(i), i) for i in range(102))
 	source.update(empty=None, zero=0, flag=False)
 	name = "academy_distribution_runtime"
@@ -1032,6 +1317,18 @@ def check_flat_fields():
 		else:
 			cleanup.callback(sys.modules.pop, name)
 		sys.modules[name] = runtime
+		flags = Mapping((str(i), bool(i % 2)) for i in range(102))
+		copied = history_fields._flat_copy(flags, Mapping, records)
+		assert list(copied.items()) == list(flags.items())
+		assert all(type(item) is bool for item in copied.values())
+		flags["0"] = True
+		assert copied["0"] is False
+		flags["101"] = []
+		assert history_fields._flat_copy(flags, Mapping, records) is None
+		del flags["101"]
+		flags[("custom",)] = False
+		assert history_fields._flat_copy(flags, Mapping, records) is None
+
 		clone = history_fields._flat_copy(source, Mapping, records)
 		assert type(clone) is Mapping and clone is not source
 		assert list(clone.items()) == list(source.items())
@@ -1050,6 +1347,54 @@ def check_flat_fields():
 		del source.extra
 		source["id_npc"] = 1
 		assert history_fields._flat_copy(source, Mapping, records) is None
+
+
+def check_work_watches():
+	"""Смена любого вложенного списка должна вернуть управление Python."""
+	import weakref
+	from ap_npc.bridge.library import open_library
+
+	_, watched = open_library(GAME / "modifications/academy_performance_mod")
+	actor = "npc1"
+	mask = frozenset(("depravity",))
+	keys = (
+		"work_of_RNPCs", "npc_stats", "birthday", "appearance", None, mask,
+		Mapping, Sequence, int, float, str, bool, type(None), bytes,
+	)
+	lines = Sequence(["one", "two"])
+	shift = Mapping(lines=lines)
+	schedule = Mapping(day=shift)
+	work = Mapping(schedule=schedule)
+	birthday = Sequence([1, 2])
+	stats = Mapping(power=2)
+	appearance = Mapping()
+	npc = Mapping(work_of_RNPCs=work, birthday=birthday, npc_stats=stats, appearance=appearance)
+	registry = {}
+	pages = {}
+	birthdays = {id(birthday)}
+	for child in (work, schedule, shift, lines, birthday, stats, appearance):
+		fields = mask if child is appearance else None
+		registry[id(child)] = weakref.ref(child), {actor}, fields
+
+	def ready():
+		return watched(npc, actor, keys, registry, pages, birthdays)
+
+	assert ready()
+	shift["lines"] = Sequence(lines)
+	assert not ready()
+	shift["lines"] = lines
+	pages[id(schedule)] = object()
+	assert not ready()
+	pages.clear()
+	shift["cycle"] = work
+	assert not ready()
+	del shift["cycle"]
+	registry[id(lines)][1].clear()
+	assert not ready()
+	registry[id(lines)][1].add(actor)
+	assert ready()
+	birthdays.clear()
+	assert not ready()
 
 
 def check_defaults():
@@ -1146,6 +1491,7 @@ if __name__ == "__main__":
 	check_purge_comparison()
 	check_purge()
 	check_snapshot()
+	check_blocking_flush()
 	check_history_columns()
 	check_frozen()
 	check_physical_copy()
@@ -1153,12 +1499,17 @@ if __name__ == "__main__":
 	check_history_fields()
 	check_history()
 	check_deferred_history()
+	check_empty_state()
+	check_record_fields()
+	check_record_recovery()
 	check_empty_history()
 	check_page_restore()
 	check_flat_fields()
+	check_work_watches()
 	check_defaults()
 	check_text()
 	check_page_order()
+	check_page_sizes()
 	check_page_bytes()
 	check_archive()
 	print("world: graph, rollback, formatting, ZIP OK")

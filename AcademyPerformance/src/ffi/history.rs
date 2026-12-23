@@ -85,14 +85,6 @@ pub unsafe extern "C" fn ap_history_fields(rows: Obj, record_key: Obj, keys: Obj
 	}
 }
 
-// Заголовок PyObject в обычной сборке CPython 3.12 x64 без Py_TRACE_REFS.
-// Для миллионов проверок при обходе журнала достаточно заимствованного типа.
-#[repr(C)]
-struct ObjectHeader {
-	refcount: isize,
-	kind: Obj,
-}
-
 #[repr(C)]
 struct TupleHeader {
 	object: ObjectHeader,
@@ -134,15 +126,6 @@ unsafe fn pair_items(value: Obj, exact: Obj) -> Option<[Obj; 2]> {
 		return None;
 	}
 	Some(header.add(1).cast::<[Obj; 2]>().read())
-}
-
-/// # Safety
-/// Ненулевой объект CPython 3.12 удерживается исходным контейнером под GIL.
-/// Как у Py_TYPE, тип заимствован только до освобождения владельца. Разметку
-/// заголовка проверяет мост до подключения функций обхода.
-#[inline]
-unsafe fn class(value: Obj) -> Obj {
-	(*value.cast::<ObjectHeader>()).kind
 }
 
 /// Разделяет частные пары журнала на ключи и значения для восстановления

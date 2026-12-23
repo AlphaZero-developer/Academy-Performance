@@ -30,7 +30,7 @@ def warn(log, stage, error):
 	if not _enabled:
 		return
 	# Ошибки разбора записи могут содержать значения из сохранения.
-	reason = "unsupported batch" if stage == "batch fallback" else "using original"
+	reason = "unsupported batch, using original" if stage == "schedule batch" else "using original"
 	if stage == "using Python":
 		reason = str(error)
 	key = stage, type(error).__name__, reason
@@ -59,21 +59,23 @@ def flush_due(log):
 	_last = now
 
 
-def measure_ui(log, stage, operation):
-	"""Измеряет вызовы интерфейса в основном потоке. Ошибки игры не подавляет."""
+def measure_ui(log, stage, operation, *, counter=None):
+	"""Измеряет этап и прирост счётчика stats в основном потоке. Ошибки передаёт выше."""
 	if not _enabled:
 		return operation
 	deadline = None
-	calls = failures = 0
+	calls = failures = objects = 0
 	elapsed = 0.0
 	active = False
 
 	@functools.wraps(operation)
 	def measured(*args, **kwargs):
-		nonlocal deadline, calls, failures, elapsed, active
+		nonlocal deadline, calls, failures, elapsed, active, objects
 		if active:
 			return operation(*args, **kwargs)
 		active = True
+		if counter is not None:
+			before = stats[counter]
 		start = time.perf_counter()
 		try:
 			return operation(*args, **kwargs)
@@ -85,12 +87,15 @@ def measure_ui(log, stage, operation):
 			active = False
 			now = time.perf_counter()
 			calls += 1
+			if counter is not None:
+				objects += stats[counter] - before
 			elapsed += now - start
 			if deadline is None:
 				deadline = start + _interval
 			if now >= deadline:
-				_write(log, f"{stage}: calls={calls}, ms={elapsed * 1000:.2f}, errors={failures}")
-				calls = failures = 0
+				count = f", {counter}={objects}" if counter is not None else ""
+				_write(log, f"{stage}: calls={calls}{count}, ms={elapsed * 1000:.2f}, errors={failures}")
+				calls = failures = objects = 0
 				elapsed = 0.0
 				deadline = now + _interval
 				flush_due(log)

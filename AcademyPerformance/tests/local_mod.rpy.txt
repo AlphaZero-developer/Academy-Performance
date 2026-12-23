@@ -6,7 +6,9 @@ init 998 python hide:
     renpy.session["ap_dll_count"] = 0
     renpy.session["ap_runtime"] = (
         academy_distribution_runtime._bind,
+        academy_distribution_runtime._watch,
         academy_distribution_runtime._sync_locations,
+        renpy.display.im.Cache.tick,
         SLScreen.prepare_screen,
     )
 
@@ -29,7 +31,9 @@ init 3000 python hide:
         assert sum(1 for fn in config.periodic_callbacks if getattr(fn, "_ap_window", False)) == active
         current = (
             academy_distribution_runtime._bind,
+            academy_distribution_runtime._watch,
             academy_distribution_runtime._sync_locations,
+            renpy.display.im.Cache.tick,
             SLScreen.prepare_screen,
         )
         for before, after in zip(renpy.session["ap_runtime"], current):

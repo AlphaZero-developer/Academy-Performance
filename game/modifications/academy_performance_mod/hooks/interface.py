@@ -5,7 +5,7 @@ import sys
 from pathlib import Path
 
 from .. import diagnostics
-from . import assets, attributes, dialogue, motion, replace, sleep, sprites
+from . import assets, attributes, dialogue, motion, replace, sleep, software, sprites
 
 _ATL = "9e777e953bf06c60ae428be3309f502bc4773544c1aa9bc8e5666168535795a2"
 _UI = "af70323ee0eb5b40c6b3cb69b75047d5a90c5d5857132396e3e972e685605dc5"
@@ -14,7 +14,12 @@ _LOADING = "dc8eec6ee26649daa9fe2ea1a77443c68bbe822acae50385e13cdf2e2efcdf21"
 
 _LISTS = "b1c89f3c675f594b13a318ef73ac47544d64b59c83bf99b622e9540fbf9e594b"
 _CROPS = "42d1ff10227642ec07262652a01cb3b5ff77a3c4e020d289217310a03d3c7230"
+_THUMBNAILS = "adbf32d132ee856c342c8fcb6d2c02be83a1537c5dd9bf8441cdc5a1a69c58fe"
 _EFFECTS = "5b29197fb43779dc677b7c5c958f0a155002c09775e8a04a70d0cb22b1dae553"
+_MODULE = "c45cc0569c6746564e4b44e0db674bfffe1fc8355c4dbef13cb9e4d4d77be9c0"
+_PGRENDER = "9f30e795e2a27328aecf791b73a73db2862313ecb38e3478c11096b46e290d5e"
+_IMAGELIKE = "dbed7622335e19443c5950c594a4d908b3fdfbbf3c982dde0f72429ef86cf521"
+_IM = "91d79ff60b78394b121095da40e1078356aaec396f21bdac912bcf1b1e678f00"
 
 
 def _known(module, digest, api):
@@ -29,6 +34,14 @@ def _known(module, digest, api):
 
 def install(api, cleanup):
 	"""Проверяет модули независимо. При обновлении одного остальные остаются доступны."""
+	module = sys.modules.get("renpy.display.module")
+	pgrender = sys.modules.get("renpy.display.pgrender")
+	if _known(module, _MODULE, api) and _known(pgrender, _PGRENDER, api):
+		software.install(api, cleanup, module, pgrender)
+		images = sys.modules.get("renpy.display.imagelike")
+		if _known(images, _IMAGELIKE, api):
+			software.install_frames(api, cleanup, images)
+
 	atl = sys.modules.get("renpy.atl")
 	runtime = sys.modules.get("academy_ui_runtime")
 	if _known(runtime, _UI, api):
@@ -54,7 +67,14 @@ def install(api, cleanup):
 	if not sprites.install(api, cleanup, crops, effects):
 		return
 	if known_loading:
-		dialogue.install(api, cleanup, loading, effects)
+		thumbnails = sys.modules.get("academy_sprite_thumbnails")
+		if not _known(thumbnails, _THUMBNAILS, api):
+			thumbnails = None
+		im = api.display.im
+		cache = None
+		if _known(im, _IM, api) and getattr(im.Cache.tick, "__globals__", None) is vars(im):
+			cache = im.Cache
+		dialogue.install(api, cleanup, loading, effects, crops, thumbnails, cache)
 	predict = api.display.predict
 	hook = diagnostics.measure_ui(api.write_log, "UI prediction", predict.displayable)
 	if hook is not predict.displayable:
