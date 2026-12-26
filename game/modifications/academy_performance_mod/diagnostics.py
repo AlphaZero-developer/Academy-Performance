@@ -31,7 +31,7 @@ def warn(log, stage, error):
 		return
 	# Ошибки разбора записи могут содержать значения из сохранения.
 	reason = "unsupported batch, using original" if stage == "schedule batch" else "using original"
-	if stage == "using Python":
+	if stage == "activation failed":
 		reason = str(error)
 	key = stage, type(error).__name__, reason
 	now = time.perf_counter()
@@ -113,9 +113,9 @@ def transition(log, enabled, count):
 	try:
 		yield
 	except Exception as exc:
-		warn(log, "using Python", exc)
+		warn(log, "activation failed", exc)
 		raise
 	now = time.perf_counter()
 	flush_due(log)
-	state = f"active, Rayon threads={stats['threads']}" if enabled else "disabled"
+	state = "active, Python" if enabled else "disabled"
 	_write(log, f"{state}, routes={count}, switch_ms={(now - start) * 1000:.2f}")

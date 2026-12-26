@@ -1,0 +1,13 @@
+init 3000 python hide:
+    import os, sys, traceback, importlib.util
+    def verify():
+        try:
+            assert os.path.samefile(config.basedir, os.environ["AP_QA_ROOT"])
+            spec = importlib.util.spec_from_file_location("tick_driver", os.path.join(config.basedir, "tick_driver.py"))
+            driver = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(driver)
+            driver.run(renpy)
+        except Exception:
+            renpy.write_log("AP QA FAIL " + traceback.format_exc())
+        renpy.quit()
+    config.start_callbacks.append(verify)

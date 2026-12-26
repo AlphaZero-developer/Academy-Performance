@@ -1,8 +1,5 @@
-"""Обход графа rollback в Ren'Py 8.4.1 без исключений на каждом числе."""
+"""Обход графа rollback в Ren'Py 8.6.2 без исключений на каждом числе."""
 
-from . import containers
-
-_MIN_BRANCH = 16
 _SCALARS = (str, bytes, int, float, bool, type(None), complex)
 _SEQUENCES = (tuple, list, set, frozenset)
 _ITEMS = type({}.items())
@@ -24,23 +21,12 @@ def _scalar_keys(records, obj):
 	)
 
 
-def build(rollback, records=None, *, pruning=False, reach=None):
+def build(rollback, records=None, *, pruning=False):
 	"""Возвращает обходчик для штатного словаря достижимости Ren'Py."""
 
 	api = getattr(records, "_api", None) if pruning else None
 	mapping = api.revertable.RevertableDict if api else None
 	sequence = api.revertable.RevertableList if api else None
-
-	kinds = containers.scan_types(mapping, sequence) if reach and api else None
-
-	def covered(obj, reachable):
-		# У малого контейнера проверки перед переходом через ctypes дороже обхода.
-		return (
-			kinds is not None
-			and len(obj) >= _MIN_BRANCH
-			and containers.standard_rollback(records, mapping, sequence)
-			and reach(obj, reachable, records._pages, kinds) == 1
-		)
 
 	def is_sequence(obj, kind):
 		# В журнале десятки тысяч пар (поле, значение). Сам кортеж
@@ -84,8 +70,6 @@ def build(rollback, records=None, *, pruning=False, reach=None):
 		# В журнале важна идентичность даже для листьев графа.
 		reachable[identity] = obj
 		if pruning and wait is None and is_sequence(obj, kind):
-			if covered(obj, reachable):
-				return
 			try:
 				for child in obj:
 					if type(child) is tuple and len(child) == 2 and type(child[0]) is str:
@@ -98,7 +82,7 @@ def build(rollback, records=None, *, pruning=False, reach=None):
 			return
 
 		if pruning and wait is None and plain_mapping(obj, kind, identity):
-			if not dict.__len__(obj) or covered(obj, reachable):
+			if not dict.__len__(obj):
 				return
 			try:
 				for key in obj.__iter__():

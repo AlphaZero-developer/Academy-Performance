@@ -1,4 +1,4 @@
-"""Сверка ключей UI с кодом игры 0.983 без загрузки DLL и создания окна."""
+"""Сверка ключей UI с кодом игры без создания окна."""
 
 import functools
 import gc
@@ -15,15 +15,15 @@ from types import SimpleNamespace as NS
 GAME = Path(__file__).resolve().parents[2] / "game"
 sys.path[:0] = [
 	str(GAME / "modifications" / "academy_performance_mod"),
-	str(GAME / "python-packages"),
-	str(GAME),
+	str(Path("game/python-packages").resolve()),
+	str(Path("game").resolve()),
 ]
 
 import academy_sprite_crops as crops
 import academy_sprite_effects as effects
 import academy_ui_lists as lists
 from ap_npc import diagnostics
-from ap_npc.hooks import assets, attributes, choice, dialogue, interface, motion, serialization
+from ap_npc.hooks import assets, attributes, choice983 as choice, dialogue, interface, motion, serialization
 from ap_npc.hooks import replace, sprites, watch
 
 
@@ -132,6 +132,7 @@ def test_images():
 		config=NS(expand_texture_bounds=2, optimize_texture_bounds=True),
 		write_log=lambda text: None,
 	)
+	api.game = NS(preferences=NS(language=None))
 	crops._renpy = effects._renpy = api
 	crops._CompactImage = crops._make_compact_class()
 	effects._CompactEffect, effects._BlankCanvas = effects._make_classes()
@@ -148,6 +149,9 @@ def test_images():
 			for source, original in ((image, originals[1]), (zoom, originals[2])):
 				for prefix in ("", "tl/en/", ""):
 					prefixes[:] = [prefix, ""]
+					api.game.preferences.language = prefix or None
+					getattr(crops, "_compact_sources", {}).clear()
+					getattr(effects, "_candidates", {}).clear()
 					available.add(prefix + path)
 					assert crops.metadata(path) is originals[0](path)
 					original(source)
@@ -281,7 +285,11 @@ def test_motion():
 
 
 def test_software_panels():
-	import pygame_sdl2 as pygame
+	try:
+		import pygame_sdl2 as pygame
+	except ImportError:
+		sys.path.insert(0, str(Path.cwd()))
+		import renpy.pygame as pygame
 	from ap_npc.hooks import save_frames, software
 
 	class Render:
@@ -723,7 +731,7 @@ def test_roster_batch():
 
 
 def test_sleep_choice():
-	from ap_npc.hooks import events
+	from ap_npc.hooks import events983 as events
 
 	draws = []
 

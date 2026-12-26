@@ -4,10 +4,11 @@ import ast
 import functools
 from types import CodeType
 
-from . import event_roster
+from collections.abc import Mapping
+from ..diagnostics import stats
 
 _TOKEN = "_ap_event_candidate_"
-_SUFFIX = " and not npc_id in events_was_in_use_for_rnpcs"
+_SUFFIX = " and npc_id not in events_was_in_use_for_rnpcs"
 _SLEEP = "custom_eval(npc_id).get('pregnancy_event', 0) == 1"
 
 
@@ -32,9 +33,8 @@ def _template(compiler, condition):
 	return code, code.co_names.index(_TOKEN)
 
 
-def _select(store, template, condition, roster=None):
-	# В оригинале eval читает имена из store. В частности, отдельный npc_id
-	# в конце условия не является локальной переменной цикла.
+def _select(store, template, condition):
+	# С версии 0.984 eval получает локальные поля текущего участника.
 	namespace = vars(store)
 	sleep = condition == _SLEEP
 	if not sleep:
@@ -42,10 +42,16 @@ def _select(store, template, condition, roster=None):
 		names = list(code.co_names)
 	evaluate = store.eval
 	matches = store.list()
-	actors = roster() if roster is not None else store.all_npc_list()
+	stats["event_queries"] += 1
+	actors = store.all_npc_list()
 	for actor in actors:
 		if actor not in namespace:
 			continue
+		record = namespace[actor]
+		scope = {"npc_id": actor}
+		if isinstance(record, Mapping):
+			for field in ("location_npc", "character_trait", "gender_npc"):
+				scope[field] = record.get(field)
 		standard = (
 			type(actor) is str
 			and actor.startswith("npc")
@@ -69,7 +75,7 @@ def _select(store, template, condition, roster=None):
 				if sleep and standard:
 					matched = namespace[actor].get("pregnancy_event", 0) == 1
 				else:
-					matched = evaluate(expr)
+					matched = evaluate(expr, namespace, scope)
 				if matched:
 					matches.append(actor)
 				break
@@ -82,7 +88,7 @@ def _select(store, template, condition, roster=None):
 
 
 def install(store, api, hooks):
-	"""Оптимизирует только поиск по строковым условиям генератора событий 0.983."""
+	"""Оптимизирует только поиск по строковым условиям генератора событий 0.984."""
 	original = getattr(hooks, "someone_from_rnpcs", None)
 	if not original or getattr(original, "_ap_events", False):
 		return
@@ -91,8 +97,6 @@ def install(store, api, hooks):
 		or store.eval is not api.python.py_eval
 	):
 		return
-
-	roster = event_roster.build(store, api)
 
 	@functools.lru_cache(maxsize=128)
 	def prepare(condition):
@@ -106,11 +110,11 @@ def install(store, api, hooks):
 		if type(condition) is not str or store.eval is not api.python.py_eval:
 			return original(condition)
 		if condition == _SLEEP:
-			return _select(store, None, condition, roster)
+			return _select(store, None, condition)
 		if condition.endswith(_SUFFIX):
 			template = prepare(condition)
 			if template is not None:
-				return _select(store, template, condition, roster)
+				return _select(store, template, condition)
 		return original(condition)
 
 	choose._ap_events = True

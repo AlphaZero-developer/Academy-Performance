@@ -11,11 +11,12 @@ import zipfile
 from pathlib import Path
 from types import SimpleNamespace
 
-ROOT = Path(__file__).resolve().parents[2]
+ROOT = Path.cwd()
 GAME = ROOT / "game"
-sys.path[:0] = [str(GAME / "modifications/academy_performance_mod"), str(GAME / "python-packages")]
+sys.path[:0] = [str(Path(__file__).resolve().parents[2] / "game/modifications/academy_performance_mod"), str(GAME / "python-packages")]
 
 import academy_npc_persistence as stock
+from ap_npc.hooks import history_check, history_candidates
 from ap_npc.hooks import archive, generation, history, reachability, snapshot
 
 
@@ -140,63 +141,14 @@ def check_containers():
 	assert seen[id(leaf)] is leaf
 
 
-def check_native_reach():
-	from ap_npc.bridge.library import open_library
-	from ap_npc.hooks import containers
-
-	dll, _ = open_library(GAME / "modifications/academy_performance_mod")
-	kinds = containers.scan_types(Mapping, Sequence)
-	pages = {}
-	child = Mapping(leaf=Sequence([0, "", False]))
-	root = Sequence([("first", child), child, {"again": child}] * 20)
+def check_nested_reach():
+	child = {"leaf": [0, "", False]}
+	root = [("first", child), child, {"again": child}] * 20
 	root.append(root)
-	before = sys.getrefcount(child)
-	reached = {id(root): root}
-	assert dll.history_reach(root, reached, pages, kinds) == 1
+	reached = {}
+	reachability.build(SimpleNamespace(NOROLLBACK_TYPES=()), pruning=True)(root, reached, None)
 	assert reached[id(child)] is child
 	assert reached[id(child["leaf"])] is child["leaf"]
-	assert sys.getrefcount(child) == before + 1
-	del reached
-	assert sys.getrefcount(child) == before
-
-	# Часть ветки уже посещена. Отказ должен убрать только новые адреса.
-	extra = Mapping()
-	extra.hidden = Mapping()
-	page = Mapping()
-	pages[id(page)] = object()
-	deep = []
-	for _ in range(60):
-		deep = [deep]
-	for unsupported in (extra, page, deep, {object(): Mapping()}, Unusual()):
-		branch = [child, unsupported]
-		seen = {id(branch): branch, id(child["leaf"]): child["leaf"]}
-		expected = list(seen)
-		assert dll.history_reach(branch, seen, pages, kinds) == 0
-		assert list(seen) == expected
-
-	api = SimpleNamespace(revertable=SimpleNamespace(RevertableDict=Mapping, RevertableList=Sequence))
-	records = SimpleNamespace(
-		_api=api,
-		_pages={},
-		_len=dict.__len__,
-		_iter=dict.__iter__,
-		_getitem=dict.__getitem__,
-		_contains=dict.__contains__,
-		_child_values_view=dict.values,
-		_originals={
-			name: getattr(dict, name) for name in ("__iter__", "__len__", "__contains__", "values")
-		},
-	)
-	rollback = SimpleNamespace(NOROLLBACK_TYPES=(Ignored,))
-	assert containers.standard_rollback(records, Mapping, Sequence)
-	compact = reachability.build(rollback, records, pruning=True)
-	native = reachability.build(rollback, records, pruning=True, reach=dll.history_reach)
-	for value in (root, [child, extra] * 16, Mapping({i: [child] for i in range(24)})):
-		expected = {}
-		actual = {}
-		compact(value, expected, None)
-		native(value, actual, None)
-		assert list(expected) == list(actual)
 
 
 def check_purge_comparison():
@@ -309,13 +261,6 @@ def check_snapshot():
 	previous = sys.modules.get("renpy.rollback")
 	sys.modules["renpy.rollback"] = module
 	try:
-		from ap_npc.bridge.library import open_library
-
-		dll, _ = open_library(GAME / "modifications/academy_performance_mod")
-
-		def native(api, values, audit):
-			return snapshot.graph(api, values, audit, children=dll.history_children)
-
 		pages = {}
 		records = SimpleNamespace(
 			_pages=pages,
@@ -327,28 +272,12 @@ def check_snapshot():
 			_originals={"__contains__": dict.__contains__, "values": dict.values},
 			child_values=lambda value: pages.get(id(value), value.values()),
 		)
-		batch = snapshot.build(records, dll.history_children, dll.history_scan)
-		assert snapshot.containers.standard_views(records, Mapping, Sequence)
-		kinds = snapshot.containers.scan_types(Mapping, Sequence)
-
-		# Владелец вложенных контейнеров может жить только в стеке. При
-		# остановке остаются все соседи, но ни один потомок самой анкеты.
+		batch = snapshot.build(records)
 		first = Mapping(id_npc=1, gender_npc=1)
 		second = Mapping(id_npc=2, gender_npc=2)
 		last = Mapping(id_npc=3, gender_npc=1, child=first)
 		pending = [first, [{"next": second, "tail": [last]}], (), 0]
-		seen = set()
-		assert dll.history_scan(pending, seen, pages, kinds, "id_npc") == 1
-		assert list(map(id, pending)) == list(map(id, (first, second, last)))
-		assert len(seen) == 4 and id(last) not in seen
-		assert dll.history_scan(pending, seen, pages, kinds, "id_npc") == 0
-		assert list(map(id, pending)) == list(map(id, (first, second, last)))
-
-		# Частично прочитанный словарь с нестандартным ключом остаётся целым.
-		mixed = {"left": first, ("right", 1): second}
-		pending = [Sequence([first, mixed])]
-		assert dll.history_scan(pending, set(), pages, kinds, "id_npc") == 0
-		assert list(map(id, pending)) == [id(first), id(mixed)]
+		assert list(map(id, batch(api, pending))) == list(map(id, (last, first, second)))
 
 		root = fixture()
 		pairs = [("name", "a"), ("active", True), ("count", 0), ("empty", None)]
@@ -376,7 +305,6 @@ def check_snapshot():
 		):
 			expected = trace(stock._snapshot_graph, value)
 			assert expected == trace(snapshot.graph, value)
-			assert expected == trace(native, value)
 			assert expected == trace(batch, value)
 
 		# Владелец страницы может скрывать дочернюю запись от dict.values.
@@ -693,10 +621,9 @@ class SnapshotMapping(dict):
 
 
 def check_physical_copy():
-	from ap_npc.bridge.library import open_library
+
 	from ap_npc.hooks import frozen
 
-	dll, _ = open_library(GAME / "modifications/academy_performance_mod")
 	api = SimpleNamespace(revertable=SimpleNamespace(
 		RevertableDict=SnapshotMapping, RevertableList=Sequence,
 	))
@@ -707,7 +634,7 @@ def check_physical_copy():
 	key = (4, 5, 6)
 	mixed = SnapshotMapping(first=False)
 	mixed[key] = shared
-	graph = frozen.capture((simple, mixed, key), api, records, dll.history_freeze)
+	graph = frozen.capture((simple, mixed, key), api, records)
 	assert graph is not None
 	shared.append(2)
 	first, second, old_key = pickle.loads(pickle.dumps(graph, 5))
@@ -724,7 +651,7 @@ def check_physical_copy():
 	root = {"nested": nested, "after": shared, "empty": [], "again": simple}
 	wide = {str(i): [root, i] for i in range(512)}
 	root["wide"] = wide
-	graph = frozen.capture(root, api, records, dll.history_freeze)
+	graph = frozen.capture(root, api, records)
 	assert graph is not None
 	wide.clear()
 	nested.clear()
@@ -741,10 +668,9 @@ def check_physical_copy():
 
 def check_page_copy():
 	"""Скрытые поля, атрибуты и общая ссылка страницы переживают смену мира."""
-	from ap_npc.bridge.library import open_library
+
 	from ap_npc.hooks import frozen
 
-	dll, _ = open_library(GAME / "modifications/academy_performance_mod")
 	api = SimpleNamespace(revertable=SimpleNamespace(
 		RevertableDict=Mapping, RevertableList=Sequence,
 	))
@@ -757,7 +683,7 @@ def check_page_copy():
 			_page=lambda value: page if value is source else None,
 			_materialize=lambda value, fields: dict(fields, **value),
 		)
-		graph = frozen.capture((source, child), api, records, dll.history_freeze)
+		graph = frozen.capture((source, child), api, records)
 		assert graph is not None
 		source.clear()
 		page.clear()
@@ -811,7 +737,7 @@ def check_blocking_flush():
 def check_frozen():
 	"""Снимок отделён от мира до запуска очереди, даже при циклах и повторе."""
 	from concurrent.futures import ThreadPoolExecutor
-	from ap_npc.bridge.library import open_library
+
 	from ap_npc.hooks import frozen
 
 	entries = [SimpleNamespace(objects=[None] * 5500) for _ in range(2)]
@@ -838,7 +764,6 @@ def check_frozen():
 	log.log.append(SimpleNamespace(objects=None))
 	assert not frozen._large_history(log)
 
-	dll, _ = open_library(GAME / "modifications/academy_performance_mod")
 	api = SimpleNamespace(
 		revertable=SimpleNamespace(RevertableDict=Mapping, RevertableList=Sequence),
 		write_log=lambda message: None,
@@ -858,7 +783,7 @@ def check_frozen():
 	entry.alias = entry.callback
 	key = (1, 2, 3)
 	data = ({key: entry}, cycle, key, npc)
-	graph = frozen.capture(data, api, records, dll.history_freeze)
+	graph = frozen.capture(data, api, records)
 	assert graph is not None
 	npc["name"] = "after"
 	npc["empty"].append("after")
@@ -899,12 +824,11 @@ def check_frozen():
 
 def check_history_columns():
 	"""Проверяет чтение штатным pickle, общие ссылки и исключение циклов."""
-	from ap_npc.bridge.library import open_library
+
 	from ap_npc.hooks import history_columns, serialization
 
-	dll, _ = open_library(GAME / "modifications/academy_performance_mod")
 	table = {}
-	history_columns.register(table, HistoryEntry, HistoryEntry, dll.history_columns)
+	history_columns.register(table, HistoryEntry, HistoryEntry, history_columns.split)
 	shared = Mapping(field=None)
 	orders = {}
 	keys = ["field_" + str(i) for i in range(40)]
@@ -950,11 +874,10 @@ def check_history_columns():
 
 def check_history_fields():
 	"""Сверяет отложенный разбор с игрой, включая смену списка после чтения."""
-	from ap_npc.bridge.library import open_library
+
 	from ap_npc.hooks.history_candidates import HistoryFields, _read_fields
 
-	dll, _ = open_library(GAME / "modifications/academy_performance_mod")
-	inspect = HistoryFields(dll.history_fields)
+	inspect = HistoryFields(history_candidates.inspect_fields)
 	log = object()
 	inspect.begin(log)
 	shared = Mapping()
@@ -993,14 +916,14 @@ def check_history_fields():
 	class Key(str):
 		pass
 
-	assert dll.history_string_keys(Mapping(), str) == 1
-	assert dll.history_string_keys(Mapping(a=0, b=None), str) == 1
-	assert dll.history_string_keys(Mapping({Key("x"): 0}), str) == 0
-	assert dll.history_string_keys({"a": 0, 1: True}, str) == 0
+	assert history_check.string_keys(Mapping()) == 1
+	assert history_check.string_keys(Mapping(a=0, b=None)) == 1
+	assert history_check.string_keys(Mapping({Key("x"): 0})) == 0
+	assert history_check.string_keys({"a": 0, 1: True}) == 0
 
 	for item in (("id_npc", 1), (Key("x"), 1), (1, 0), ("x",), ["x", None], None):
 		state = [*frozen, item]
-		assert dll.history_fields(tuple(state), "id_npc", ()) == 0
+		assert history_candidates.inspect_fields(tuple(state), "id_npc", ()) == 0
 		assert _read_fields(state, stock, inspect) == stock._snapshot_state(state)
 
 
@@ -1028,12 +951,11 @@ def check_history():
 
 def check_record_fields():
 	"""Сверяет значения, порядок, общие ссылки и замену схемы в журнале."""
-	from ap_npc.bridge.library import open_library
+
 	from ap_npc.hooks.history_candidates import HistoryFields, RecordFields, _read_fields
 	from ap_npc.hooks import history_check
 
-	dll, _ = open_library(GAME / "modifications/academy_performance_mod")
-	reader = HistoryFields(dll.history_fields)
+	reader = HistoryFields(history_candidates.inspect_fields)
 	log = object()
 	reader.begin(log)
 	appearance = {"strands_the_front": 0, "preferences": [], "type_body_in_male": None}
@@ -1073,10 +995,9 @@ def check_record_recovery():
 	"""Сравнивает дополнение неполной анкеты и восстановление после ошибки записи."""
 	from contextlib import ExitStack
 	import academy_npc_records as records
-	from ap_npc.bridge.library import open_library
+
 	from ap_npc.hooks import history_check, replace
 
-	dll, _ = open_library(GAME / "modifications/academy_performance_mod")
 
 	def run(optimized):
 		body = Mapping(preferences=[])
@@ -1107,7 +1028,7 @@ def check_record_recovery():
 			replace(cleanup, stock._PortableNpcSnapshot, "source", source)
 			if optimized:
 				replace(cleanup, history_check, "select", lambda original, *_: original)
-				history.install(api, cleanup, stock, records, dll.history_fields)
+				history.install(api, cleanup, stock, records, history_candidates.inspect_fields)
 			try:
 				with stock._portable_npc_snapshot(api):
 					state = entry.objects[0][1]
@@ -1192,11 +1113,9 @@ def check_deferred_history():
 		assert entry.objects[0][1] is empty and entry.objects[1][1] is old
 		assert log.mutated[id(child)] is mutation and not child
 
-	from ap_npc.bridge.library import open_library
 	from ap_npc.hooks.history_candidates import HistoryFields, _read_fields
 
-	dll, _ = open_library(GAME / "modifications/academy_performance_mod")
-	reader = HistoryFields(dll.history_fields)
+	reader = HistoryFields(history_candidates.inspect_fields)
 	empty.extend((str(index), index) for index in range(32))
 	empty.append(("preferences", None))
 	for value in (None, False, [], child):
@@ -1350,51 +1269,26 @@ def check_flat_fields():
 
 
 def check_work_watches():
-	"""Смена любого вложенного списка должна вернуть управление Python."""
 	import weakref
-	from ap_npc.bridge.library import open_library
-
-	_, watched = open_library(GAME / "modifications/academy_performance_mod")
+	from ap_npc.hooks import watch
 	actor = "npc1"
-	mask = frozenset(("depravity",))
-	keys = (
-		"work_of_RNPCs", "npc_stats", "birthday", "appearance", None, mask,
-		Mapping, Sequence, int, float, str, bool, type(None), bytes,
-	)
-	lines = Sequence(["one", "two"])
-	shift = Mapping(lines=lines)
-	schedule = Mapping(day=shift)
-	work = Mapping(schedule=schedule)
-	birthday = Sequence([1, 2])
-	stats = Mapping(power=2)
-	appearance = Mapping()
-	npc = Mapping(work_of_RNPCs=work, birthday=birthday, npc_stats=stats, appearance=appearance)
+	shift = Mapping(lines=Sequence([1, 2]))
+	npc = Mapping(work_of_RNPCs=Mapping(schedule=Mapping(day=shift)), birthday=Sequence(),
+	              npc_stats=Mapping(), appearance=Mapping())
 	registry = {}
-	pages = {}
-	birthdays = {id(birthday)}
-	for child in (work, schedule, shift, lines, birthday, stats, appearance):
-		fields = mask if child is appearance else None
-		registry[id(child)] = weakref.ref(child), {actor}, fields
-
-	def ready():
-		return watched(npc, actor, keys, registry, pages, birthdays)
-
-	assert ready()
-	shift["lines"] = Sequence(lines)
-	assert not ready()
-	shift["lines"] = lines
-	pages[id(schedule)] = object()
-	assert not ready()
-	pages.clear()
-	shift["cycle"] = work
-	assert not ready()
-	del shift["cycle"]
-	registry[id(lines)][1].clear()
-	assert not ready()
-	registry[id(lines)][1].add(actor)
-	assert ready()
-	birthdays.clear()
-	assert not ready()
+	def subscribe(value, who, fields=None, depth=0):
+		registry[id(value)] = weakref.ref(value), {who}, fields
+	runtime = SimpleNamespace(_watches=registry, _FIELDS=frozenset(), _club_plain=set(),
+		_birthday_ids=set(), _NESTED=("work_of_RNPCs", "npc_stats", "birthday"),
+		_bind=lambda *a: None, _watch=subscribe)
+	subscribe(npc, actor, runtime._FIELDS)
+	refresh = watch.build(runtime)
+	for _ in range(5):
+		refresh(actor, npc)
+	assert id(shift["lines"]) in registry
+	shift["lines"] = Sequence([3])
+	refresh(actor, npc)
+	assert registry[id(shift["lines"])][0]() is shift["lines"]
 
 
 def check_defaults():
@@ -1484,10 +1378,52 @@ def check_defaults():
 			assert run(True, dirty, sparse) == run(False, dirty, sparse)
 
 
+def check_lookup():
+	from contextlib import ExitStack
+	from tempfile import TemporaryDirectory
+	from ap_npc.hooks import cache_lookup, replace
+	import os
+
+	original = stock._legacy_index
+	snapshot = stock._PortableNpcSnapshot
+	initial = snapshot.prepare
+	with TemporaryDirectory() as folder, ExitStack() as stack:
+		replace(stack, stock, "_legacy_indexes", stock._legacy_indexes.copy())
+		replace(stack, stock, "_scan_api", SimpleNamespace(emscripten=True))
+		def run(instance):
+			prefixes = ("npc_A_1_",)
+			first = stock._legacy_index(folder, "A")
+			assert first.latest(prefixes) is None
+			assert stock._legacy_index(folder, "A") is first
+			file = Path(folder) / "npc_A_1_test.pkl"
+			stamp = os.stat(folder).st_mtime_ns
+			file.write_bytes(b"fixture")
+			os.utime(folder, ns=(stamp, stamp + 2000000000))
+			second = stock._legacy_index(folder, "A")
+			assert second is not first
+			assert second.latest(prefixes) == str(file)
+			assert stock._legacy_index(folder, "B").latest(("npc_B_1_",)) is None
+			file.unlink()
+			os.utime(folder, ns=(stamp, stamp + 4000000000))
+			assert stock._legacy_index(folder, "A").latest(prefixes) is None
+			raise LookupError("end snapshot")
+		replace(stack, snapshot, "prepare", run)
+		cache_lookup.install(stock, stack)
+		try:
+			snapshot.prepare(None)
+		except LookupError as exc:
+			assert str(exc) == "end snapshot"
+		else:
+			raise AssertionError("exception not propagated")
+		assert type(stock._legacy_index(folder, "A")) is stock._CacheLookupIndex
+	assert stock._legacy_index is original and snapshot.prepare is initial
+
+
 if __name__ == "__main__":
+	check_lookup()
 	check_reached()
 	check_containers()
-	check_native_reach()
+	check_nested_reach()
 	check_purge_comparison()
 	check_purge()
 	check_snapshot()

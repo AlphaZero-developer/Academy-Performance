@@ -12,7 +12,7 @@ import types
 from contextvars import ContextVar
 
 from .. import diagnostics
-from . import containers, page_bytes, replace, save_frames
+from . import page_bytes, replace, save_frames
 
 # В тестовом слоте даже при 120 NPC семь тысяч строк журнала содержат
 # больше 340 тысяч элементов. Один счётчик строк недооценивает такой снимок.
@@ -109,11 +109,10 @@ class _Reduction:
 		return tuple(parts)
 
 
-def capture(data, api, records, native):
+def capture(data, api, records):
 	"""Возвращает копию для Pickler или None при несовместимой форме графа."""
 	mapping = api.revertable.RevertableDict
 	sequence = api.revertable.RevertableList
-	kinds = containers.scan_types(mapping, sequence)
 	deleted = getattr(sys.modules.get("renpy.rollback"), "deleted", None)
 	cache = getattr(records, "zlib", None)
 	processed = 0
@@ -168,11 +167,92 @@ def capture(data, api, records, native):
 				parts[index] = list(parts[index])
 		return _Reduction(), tuple(parts)
 
-	result = []
-	if native(data, kinds, reduce, _Dictionary, result) != 1:
-		diagnostics.warn(api.write_log, "autosave capture fallback", TypeError())
+	try:
+		return _copy_graph(data, reduce)
+	except (TypeError, ValueError, RecursionError, AttributeError) as error:
+		diagnostics.warn(api.write_log, "autosave capture fallback", error)
 		return None
-	return result[0]
+
+
+_SCALARS = frozenset((type(None), str, bytes, bool, int, float, complex))
+
+
+def _copy_graph(root, reduce):
+	"""Сохраняет циклы и удерживает временные аргументы редукций до конца обхода."""
+	memo = {}
+	sources = []
+
+	def visit(value):
+		kind = type(value)
+		if kind in _SCALARS:
+			return value
+		if kind is tuple and len(value) == 2 and type(value[0]) is str and type(value[1]) in _SCALARS:
+			return value
+		key = id(value)
+		if key in memo:
+			return memo[key]
+		sources.append(value)
+		if len(sources) % 512 == 0:
+			save_frames.checkpoint()
+		if kind is tuple:
+			return memo.setdefault(key, tuple(map(visit, value)))
+		shell = None
+		if kind is not dict and kind is not list:
+			parts = reduce(value)
+			if parts is None:
+				raise TypeError("unsupported reduction")
+			shell, state = parts
+			memo[key] = shell
+			if state is not value:
+				if state is not None:
+					shell.data = visit(state)
+				return shell
+		if isinstance(value, list):
+			items = list.copy(value)
+			memo[key] = items if shell is None else shell
+			# В длинных журналах преобладают неизменяемые пары. Проверяем
+			# их здесь, чтобы не создавать кадр рекурсии на каждое поле.
+			scalars = _SCALARS
+			for item in items:
+				if type(item) is tuple:
+					if len(item) == 2 and type(item[0]) is str and type(item[1]) in scalars:
+						continue
+				elif type(item) in scalars:
+					continue
+				items[:] = [
+					child if type(child) in scalars or (
+						type(child) is tuple and len(child) == 2
+						and type(child[0]) is str and type(child[1]) in scalars
+					) else visit(child)
+					for child in items
+				]
+				break
+		else:
+			# Пользовательские ключи нельзя повторно хешировать при захвате.
+			if not dict.__len__(value):
+				items = {}
+				memo[key] = items if shell is None else shell
+			elif not all(type(k) in _SCALARS for k in dict.__iter__(value)):
+				shell = memo[key] = _Dictionary(kind)
+				items = list(dict.items(value))
+				for i, pair in enumerate(items):
+					items[i] = visit(pair)
+			else:
+				items = dict.copy(value) if kind is dict else dict(dict.items(value))
+				memo[key] = items if shell is None else shell
+				for field, item in items.items():
+					if type(item) not in _SCALARS:
+						items[field] = visit(item)
+		if shell is None:
+			return items
+		shell.data = items
+		return shell
+
+	try:
+		return visit(root)
+	finally:
+		memo.clear()
+		sources.clear()
 
 
 def _blocking_flush(original, log):
@@ -241,7 +321,7 @@ class PendingRecord:
 		return self.record.write_file(filename)
 
 
-def install(api, cleanup, saves, native, records):
+def install(api, cleanup, saves, records):
 	"""Разрешает фоновую запись только штатной очереди автоматических слотов."""
 	mode = os.environ.get("ACADEMY_NPC_BACKGROUND_SAVE", "auto")
 	if mode not in ("1", "auto"):
@@ -258,7 +338,7 @@ def install(api, cleanup, saves, native, records):
 		# строки только после завершения подготовки и очистки журнала.
 		if mode != "1" and not large(data[1]):
 			return None
-		graph = freeze(data, api, records, native)
+		graph = freeze(data, api, records)
 		save_frames.checkpoint()
 		return graph
 

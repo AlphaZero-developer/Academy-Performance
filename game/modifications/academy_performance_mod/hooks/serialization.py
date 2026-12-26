@@ -1,4 +1,4 @@
-"""Локальные правила pickle для штатных контейнеров Ren'Py 8.4.1."""
+"""Локальные правила pickle для штатных контейнеров Ren'Py 8.6.2."""
 
 import copyreg
 import functools

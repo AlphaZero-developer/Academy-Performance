@@ -1,61 +1,69 @@
-"""Сборка локального мода и архива для формы публикации мастерской."""
-
+"""Build an installable archive with only portable source files."""
 import json
-import zipfile
 from pathlib import Path
+from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
-PROJECT = Path(__file__).resolve().parent
-MOD = PROJECT.parent / "game/modifications/academy_performance_mod"
-ARCHIVE = PROJECT / "Academy-Performance-win64.zip"
-
-
-def _write_archive(target, prefix, files):
-	tmp = target.with_suffix(".zip.tmp")
-	with zipfile.ZipFile(tmp, "w") as archive:
-		for name, path in sorted(files.items()):
-			if path.is_symlink() or not path.is_file():
-				raise ValueError(f"Invalid source: {path}")
-			entry = zipfile.ZipInfo(f"{prefix}/{name}")
-			archive.writestr(entry, path.read_bytes(), compress_type=zipfile.ZIP_DEFLATED)
-
-	with zipfile.ZipFile(tmp) as archive:
-		names = {name.casefold() for name in archive.namelist()}
-		if archive.testzip() is not None or len(names) != len(files):
-			raise ValueError("Invalid archive")
-		if tmp.stat().st_size > 32 << 20 or sum(i.file_size for i in archive.infolist()) > 128 << 20:
-			raise ValueError("Workshop size limit exceeded")
-	tmp.replace(target)
-	print(len(files), "files", target)
+ROOT = Path(__file__).resolve().parents[1]
+MOD = ROOT / "game/modifications/academy_performance_mod"
 
 
-def build():
-	"""Собирает оба ZIP из одних исходников. При нарушении формата прерывает сборку."""
-	files = {"info.json": MOD / "info.json", "init.rpy": MOD / "init.rpy"}
-	for folder in (MOD, MOD / "bridge", MOD / "hooks", MOD / "pipeline"):
-		for path in folder.glob("*.py"):
-			files[path.relative_to(MOD).as_posix()] = path
-	files["academy_performance.dll"] = PROJECT / "target/release/academy_performance.dll"
-	files["ThirdPartyNotices.txt"] = PROJECT / "ThirdPartyNotices.txt"
-	files["README.md"] = PROJECT.parent / "README.md"
-	info = json.loads(files["info.json"].read_text(encoding="utf-8"))
-	if not all((MOD / part).is_file() for part in (
-		"live.py", "ap_npc.py", "bridge/library.py", "hooks/events.py", "hooks/event_roster.py",
-		"hooks/window.py", "hooks/interface.py", "hooks/attributes.py", "hooks/sprites.py",
-		"hooks/dialogue.py", "hooks/software.py", "hooks/serialization.py", "hooks/history_columns.py",
-		"hooks/choice.py", "hooks/motion.py", "hooks/sleep.py", "hooks/assets.py", "hooks/history.py",
-		"hooks/history_candidates.py", "hooks/history_updates.py", "hooks/history_fields.py",
-		"hooks/purge.py", "hooks/frozen.py", "hooks/save_frames.py",
-		"hooks/snapshot.py", "hooks/reachability.py", "pipeline/ordered.py"
-	)):
-		raise FileNotFoundError("Incomplete mod sources")
-	if any(name.endswith("_ren.py") for name in files) or len(files) + 6 > 1024:
-		raise ValueError("Unsupported workshop layout")
-	if not files["init.rpy"].read_bytes().strip():
-		raise ValueError("Empty init.rpy")
-	workshop = PROJECT / f"Academy-Performance-{info['version']}-workshop.zip"
-	_write_archive(ARCHIVE, MOD.name, files)
-	_write_archive(workshop, f"game/modifications/{MOD.name}", files)
+def package():
+    info = json.loads((MOD / "info.json").read_text(encoding="utf-8"))
+    target = ROOT / "dist" / ("Academy_Performance_" + info["version"] + "_Python.zip")
+    target.parent.mkdir(exist_ok=True)
+    files = sorted(MOD.rglob("*.py")) + [MOD / "init.rpy", MOD / "info.json"]
+    with ZipFile(target, "w") as archive:
+        for path in files:
+            data = path.read_bytes()
+            if path.suffix == ".py":
+                compile(data, str(path), "exec")
+            entry = ZipInfo(path.relative_to(ROOT).as_posix())
+            entry.external_attr = 0o100644 << 16
+            archive.writestr(entry, data, compress_type=ZIP_DEFLATED)
+    with ZipFile(target) as archive:
+        if archive.testzip() is not None:
+            raise ValueError("archive integrity check failed")
+    return target
+
+
+def workshop(zip_path, rar):
+    """Package the exact same file set for manual installation and the mod manager."""
+    import shutil
+    import subprocess
+    from tempfile import TemporaryDirectory
+
+    version = json.loads((MOD / "info.json").read_text(encoding="utf-8"))["version"]
+    folder = ROOT / "releases" / version
+    folder.mkdir(parents=True, exist_ok=True)
+    name = f"Academy-Performance-{version}-workshop"
+    with TemporaryDirectory(dir=ROOT / "dist") as temp, ZipFile(zip_path) as source:
+        work = Path(temp)
+        source.extractall(work)
+        archive = work / (name + ".rar")
+
+        def run(*args):
+            subprocess.run([rar, *args], cwd=work, check=True)
+
+        run("a", "-idq", "-r", "-m5", str(archive), "game")
+        run("t", "-idq", str(archive))
+        check = work / "check"
+        check.mkdir()
+        run("x", "-idq", str(archive), "check/")
+        actual = {f.relative_to(check).as_posix(): f.read_bytes()
+                  for f in check.rglob("*") if f.is_file()}
+        if actual != {f: source.read(f) for f in source.namelist()}:
+            raise ValueError("RAR contents differ from the workshop ZIP")
+        shutil.copyfile(zip_path, folder / (name + ".zip"))
+        shutil.copyfile(archive, folder / archive.name)
+    return folder
 
 
 if __name__ == "__main__":
-	build()
+    import argparse
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--rar", help="Path to the RAR command-line archiver")
+    args = parser.parse_args()
+    output = package()
+    print(output)
+    if args.rar:
+        print(workshop(output, args.rar))

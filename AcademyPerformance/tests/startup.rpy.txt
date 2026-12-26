@@ -1,0 +1,49 @@
+init 3000 python hide:
+    # Use in an isolated test copy only.
+    import os, sys, traceback
+    def verify():
+        try:
+            assert os.path.samefile(config.basedir, os.environ["AP_QA_ROOT"])
+            name = "academy_performance_mod"
+            renpy.write_log("AP QA start " + str(get_mod_state(name)))
+            assert getattr(renpy.store.refresh_searchpath, "_ap_manager", False)
+            if get_mod_state(name) != "enabled":
+                toggle_mod(name)
+                renpy.store.refresh_searchpath()
+            assert renpy.store._rnpc_routine_tick_changed_steps._ap_installed
+            import ap_npc
+            renpy.write_log("AP QA schedule " + academy_npc_routines.advance.__module__)
+            renpy.write_log("AP QA graph " + academy_npc_persistence._snapshot_graph.__module__)
+            assert academy_npc_routines.advance.__module__ == "academy_npc_routines"
+            assert hasattr(academy_npc_routines.advance, "__wrapped__")
+            assert academy_npc_persistence._snapshot_graph.__module__.startswith("ap_npc")
+            for i in range(4):
+                toggle_mod(name)
+                renpy.store.refresh_searchpath()
+                assert renpy.store._rnpc_routine_tick_changed_steps._ap_installed == bool(i%2)
+            import pickle, academy_npc_records
+            from ap_npc.hooks import frozen
+            record = renpy.revertable.RevertableDict(id_npc=1, gender_npc=2)
+            records = renpy.revertable.RevertableList([record, record])
+            record["linked"] = records
+            root = (records, renpy.game.log)
+            graph = frozen.capture(root, renpy, academy_npc_records)
+            assert graph is not None
+            record["id_npc"] = 2
+            encoded = frozen._encode(graph)
+            assert b"ap_npc" not in encoded
+            restored, history = pickle.loads(encoded)
+            assert type(history) is type(renpy.game.log)
+            assert restored[0]["id_npc"] == 1 and restored[0] is restored[1]
+            assert restored[0]["linked"] is restored
+            assert list(academy_npc_persistence._snapshot_graph(renpy, (records,))) == [record]
+            npc = {"id_npc": 5, "activity": 126, "location_npc": "home"}
+            context = {"observed_until": 1500, "minute_precision": True}
+            state = academy_npc_routines.advance(npc, {}, 1499, context)
+            after = academy_npc_routines.advance(npc, state, 1500, context)
+            assert after["updated_at"] == 1500 and ap_npc.stats["advanced"] > 0
+            renpy.write_log("AP QA PASS")
+        except Exception:
+            renpy.write_log("AP QA FAIL " + traceback.format_exc())
+        renpy.quit()
+    config.start_callbacks.append(verify)

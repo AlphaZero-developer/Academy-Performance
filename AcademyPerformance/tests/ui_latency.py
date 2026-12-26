@@ -553,16 +553,8 @@ def begin_sleep(api):
 
 
 def _working_set():
-	"""Рабочий набор текущего процесса School.exe на Windows x64 в МиБ."""
-	import ctypes
-
-	# В PROCESS_MEMORY_COUNTERS два первых DWORD занимают один size_t.
-	counters = (ctypes.c_size_t * 12)()
-	process = ctypes.c_void_p(-1)
-	query = ctypes.windll.psapi.GetProcessMemoryInfo
-	if not query(process, ctypes.byref(counters), ctypes.sizeof(counters)):
-		raise ctypes.WinError()
-	return round(counters[2] / (1024 * 1024), 2)
+	import academy_memory
+	return round((academy_memory.working_set_bytes() or 0) / 1048576, 2)
 
 
 def measure_schedule(api):

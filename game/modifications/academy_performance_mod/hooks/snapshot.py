@@ -3,7 +3,7 @@
 import io
 import types
 
-from . import containers, save_frames
+from . import save_frames
 from .page_order import PageOrder
 
 _BATCH_SIZE = 24
@@ -25,15 +25,15 @@ def _attributes(value, pending, audit, native_state):
 		pass
 
 
-def build(records, children=None, scan=None):
+def build(records):
 	"""Связывает чтение страниц с текущей установкой мода."""
 	def walk(renpy, values, audit=None):
-		return graph(renpy, values, audit, records, children, scan)
+		return graph(renpy, values, audit, records)
 
 	return walk
 
 
-def graph(renpy, values, audit=None, records=None, children=None, scan=None):
+def graph(renpy, values, audit=None, records=None):
 	"""Обходит граф в порядке игры, сохраняя проверку изменяемых объектов вне rollback."""
 	from renpy.rollback import SlottedNoRollback
 
@@ -53,10 +53,6 @@ def graph(renpy, values, audit=None, records=None, children=None, scan=None):
 	native_state = getattr(
 		getattr(getattr(renpy, "object", None), "Object", None), "__getstate__", None
 	)
-	# Порядок типов закреплён в ffi/history.rs. Переход через ctypes
-	# окупается на длинных списках состояний и заполненных словарях.
-	scan_types = containers.scan_types(mapping, sequence)
-	types_for_scan = scan_types[:-1]
 	page_order = PageOrder(records)
 	seen = set()
 	pending = list(values)
@@ -65,13 +61,6 @@ def graph(renpy, values, audit=None, records=None, children=None, scan=None):
 		if steps % 64 == 0:
 			save_frames.checkpoint()
 		steps += 1
-		if scan and containers.standard_views(records, mapping, sequence):
-			mutable = scan(pending, seen, records._pages, scan_types, "id_npc")
-			if mutable and audit is not None:
-				audit[0] = True
-			if not pending:
-				break
-
 		value = pending.pop()
 		kind = type(value)
 		if (
@@ -114,12 +103,9 @@ def graph(renpy, values, audit=None, records=None, children=None, scan=None):
 			seen.add(identity)
 			if audit is not None:
 				audit[0] = True
-			if (
-				kind is not list
-				or not children
-				or len(value) < _BATCH_SIZE
-				or not children(value, pending, types_for_scan)
-			):
+			if kind is list and len(value) >= _BATCH_SIZE:
+				children(value, pending)
+			else:
 				pending.extend(value)
 			continue
 		else:
@@ -139,7 +125,7 @@ def graph(renpy, values, audit=None, records=None, children=None, scan=None):
 			yield value
 		# После yield запись могла измениться. Читаем логические значения,
 		# включая упакованные поля, только при возобновлении обхода.
-		if children and dict.__len__(value) >= _BATCH_SIZE:
+		if dict.__len__(value) >= _BATCH_SIZE:
 			plain = kind is dict or (
 				kind is mapping
 				and records is not None
@@ -148,7 +134,8 @@ def graph(renpy, values, audit=None, records=None, children=None, scan=None):
 				and mapping.__iter__ is records._iter
 				and records._page(value) is None
 			)
-			if plain and children(value, pending, types_for_scan):
+			if plain:
+				children(value, pending)
 				continue
 
 		if kind is mapping and records is not None:
@@ -160,3 +147,17 @@ def graph(renpy, values, audit=None, records=None, children=None, scan=None):
 				pending.extend(records.child_values(value))
 		else:
 			pending.extend(value.values())
+
+
+_SCALARS = frozenset((str, int, float, bool, bytes, complex, type(None)))
+
+
+def children(value, pending):
+	items = dict.values(value) if isinstance(value, dict) else value
+	for child in items:
+		kind = type(child)
+		if kind in _SCALARS:
+			continue
+		if kind is tuple and len(child) == 2 and type(child[0]) is str and type(child[1]) in _SCALARS:
+			continue
+		pending.append(child)

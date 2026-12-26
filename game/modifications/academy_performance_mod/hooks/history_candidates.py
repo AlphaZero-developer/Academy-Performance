@@ -1,4 +1,4 @@
-"""Поиск старых версий анкет в журнале Academy Life 0.983."""
+"""Поиск старых версий анкет в журнале Academy Life 0.984."""
 
 import weakref
 from operator import itemgetter
@@ -71,7 +71,7 @@ class HistoryFields:
 		self.log_id = None
 
 	def begin(self, log):
-		"""Сбрасывает подсказки при смене журнала. Каждую схему проверяет DLL."""
+		"""Сбрасывает подсказки при смене журнала. Каждую схему проверяет inspect_fields."""
 		self.previous = self.schemas if self.log_id == id(log) else {}
 		self.schemas = {}
 		self.by_size.clear()
@@ -82,12 +82,12 @@ class HistoryFields:
 		"""Возвращает проверенные поля либо None для штатного разбора."""
 		size = len(pairs)
 		# Адрес списка служит только индексом. Даже при повторном использовании
-		# адреса DLL сверяет каждую пару с неизменяемым кортежем ключей.
+		# адреса код сверяет каждую пару с неизменяемым кортежем ключей.
 		identity = id(state)
 		schema = self.schemas.get(identity) or self.previous.get(identity) or self.by_size.get(size)
 		if size > self.remaining and identity not in self.schemas:
 			return pairs if self.inspect(pairs, "id_npc", ()) else None
-		# Пустое имя оставляем игре. Остальные ключи DLL проверяет на точный
+		# Пустое имя оставляем игре. Остальные ключи код проверяет на точный
 		# тип str и совпадение позиций, включая id_npc и поля внешности.
 		status = self.inspect(pairs, "", schema.keys if schema else ())
 		if status == 0:
@@ -287,3 +287,17 @@ def collect(snapshot, saves, needs_restore, inspect=None, keys=history_check.str
 	if not refresh and not old and not any(map(needs_restore, candidates)):
 		return None
 	return candidates, old, states
+
+
+def inspect_fields(pairs, reserved, keys):
+	matches = len(pairs) == len(keys) and bool(keys)
+	for i, pair in enumerate(pairs):
+		if type(pair) is not tuple or len(pair) != 2:
+			return 0
+		key = pair[0]
+		if matches and key is keys[i]:
+			continue
+		if type(key) is not str or key == reserved:
+			return 0
+		matches = False
+	return 2 if matches else 1

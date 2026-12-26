@@ -21,6 +21,10 @@ _HELPERS = (
 
 
 def _package(folder):
+	if __package__ == "modifications.academy_performance_mod":
+		# Виртуальная файловая система сама разрешает относительные импорты.
+		from . import ap_npc
+		return ap_npc
 	path = os.path.join(folder, "ap_npc.py")
 	module = sys.modules.get("ap_npc")
 	if module is not None:
@@ -110,7 +114,7 @@ class Switch:
 			self._select(self.originals)
 			self.active = None
 			if self.module is None:
-				_log(self.log, "using Python: " + str(exc))
+				_log(self.log, "module unavailable: " + str(exc))
 			return False
 		return enabled
 
@@ -123,7 +127,7 @@ def _log(log, message):
 
 
 def connect(api, folder, enabled):
-	"""Подключает выбор менеджера 0.983 после регистрации карточки в init.rpy."""
+	"""Подключает выбор менеджера 0.984 после регистрации карточки в init.rpy."""
 	store = api.store
 	refresh = store.refresh_searchpath
 	if getattr(refresh, "_ap_manager", False):
@@ -148,6 +152,18 @@ def connect(api, folder, enabled):
 	update._ap_manager = True
 	switch.register()
 	store.refresh_searchpath = update
+	# В 0.984 штатная кнопка сообщает о смене мода отдельно от обновления путей.
+	if hasattr(store, "academy_mod_changed"):
+		changed = store.academy_mod_changed
+
+		@functools.wraps(changed)
+		def after_change(folder_name):
+			result = changed(folder_name)
+			if folder_name == name:
+				update()
+			return result
+
+		store.academy_mod_changed = after_change
 	if enabled:
 		switch.apply(True)
 	else:

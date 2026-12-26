@@ -21,7 +21,7 @@ def _dependencies(names):
 def build(lists):
 	"""Возвращает совместимый ключ. Нестандартные функции обрабатывает исходный код."""
 	original = lists.mc_stats_key
-	cache = lists.academy_ui_cache
+	fingerprint = getattr(lists, "_state_fingerprint", None) or lists.academy_ui_cache.frozen
 
 	@functools.wraps(original)
 	def stats_key(store):
@@ -45,11 +45,11 @@ def build(lists):
 		for key in _VALUES:
 			inputs[key] = namespace.get(key)
 		for key in _COLLECTIONS:
-			inputs[key] = cache.frozen(namespace.get(key))
+			inputs[key] = fingerprint(namespace.get(key))
 
 		hero = namespace.get("mc_appearance")
 		appearance = hero.get("appearance", {}) if isinstance(hero, Mapping) else {}
-		inputs["features"] = cache.frozen(appearance.get("features_of_appearance_npc", {}))
+		inputs["features"] = fingerprint(appearance.get("features_of_appearance_npc", {}))
 		return tuple(functions), tuple(sorted(inputs.items()))
 
 	return stats_key

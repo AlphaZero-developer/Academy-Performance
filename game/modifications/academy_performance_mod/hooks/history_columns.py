@@ -57,7 +57,8 @@ def _pack(rows, split, orders):
 def register(table, entry, base, split):
 	"""Добавляет редукцию только для исходного Rollback и Object.__getstate__."""
 	if (
-		entry in copyreg.dispatch_table
+		not hasattr(sys, "getrefcount")
+		or entry in copyreg.dispatch_table
 		or entry.__getstate__ is not base.__getstate__
 		or entry.__reduce__ is not object.__reduce__
 		or entry.__reduce_ex__ is not object.__reduce_ex__
@@ -78,3 +79,13 @@ def register(table, entry, base, split):
 		return reduction
 
 	table[entry] = reduce_entry
+
+
+def split(rows, keys, values, pair_type, key_type):
+	for pair in rows:
+		if (type(pair) is not pair_type or len(pair) != 2 or type(pair[0]) is not key_type
+				or sys.getrefcount(pair) != 3):
+			return False
+		keys.append(pair[0])
+		values.append(pair[1])
+	return True

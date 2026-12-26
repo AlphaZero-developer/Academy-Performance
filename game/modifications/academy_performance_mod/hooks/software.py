@@ -14,7 +14,8 @@ def _transparent(source):
 		return False
 	if (
 		source.get_bytesize() != 4 or source.get_masks()[3] != 0xff000000
-		or source.get_colorkey() is not None or source.get_alpha() != 255
+		or (type(source).__module__ != "renpy.pygame.surface"
+			and (source.get_colorkey() is not None or source.get_alpha() != 255))
 	):
 		return False
 	return source.get_bounding_rect(1).width == 0

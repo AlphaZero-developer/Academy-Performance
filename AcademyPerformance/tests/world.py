@@ -1,6 +1,5 @@
 """Стенд запускает штатную генерацию 0.983 с параметрами редактора по умолчанию."""
 
-import ctypes
 import hashlib
 import json
 import os
@@ -46,11 +45,10 @@ def sample():
 
 
 def rss():
-	counters = (ctypes.c_size_t * 12)()
-	ctypes.windll.psapi.GetProcessMemoryInfo(
-		ctypes.c_void_p(-1), ctypes.byref(counters), ctypes.sizeof(counters)
-	)
-	return round(counters[2] / 1048576, 2), round(counters[1] / 1048576, 2)
+	import academy_memory
+	current = round((academy_memory.working_set_bytes() or 0) / 1048576, 2)
+	rss.peak = max(getattr(rss, "peak", 0), current)
+	return current, rss.peak
 
 
 def start(name):

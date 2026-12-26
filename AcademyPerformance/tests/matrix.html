@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Academy Performance · 100–10 000 NPC</title>
+<style>
+*{box-sizing:border-box}body{margin:auto;max-width:1220px;padding:4vw 4vw 8vw;font:16px/1.5 system-ui,sans-serif;background:#f8fafc;color:#0f172a;font-variant-numeric:tabular-nums}h1{font-size:clamp(28px,5vw,56px);line-height:1.04;letter-spacing:-.05em;margin:.4em 0}h2{font-size:24px;letter-spacing:-.03em;margin:40px 0 10px}p{color:#475569;max-width:82ch;margin:8px 0 18px}button,select{font:inherit;padding:8px 12px;border:1px solid #cbd5e1;border-radius:6px;color:inherit;background:white;cursor:pointer}button[aria-pressed=true]{background:#0f172a;color:#fff;border-color:#0f172a}nav{display:flex;gap:6px;flex-wrap:wrap;margin:25px 0 12px}.overflow{overflow:auto}table{width:100%;border-collapse:collapse;white-space:nowrap}th,td{text-align:right;border-bottom:1px solid #cbd5e1;padding:12px 14px}th{font-size:14px;color:#475569}tbody tr:hover{background:#e2e8f0}th:first-child,td:first-child{text-align:left;font-weight:650}td.best{color:#115e59;background:#ccfbf1;font-weight:700}small{color:#475569}header{font-weight:700;color:#0f766e;letter-spacing:.07em;font-size:13px}#legend{display:flex;gap:16px;flex-wrap:wrap}svg{width:100%;min-width:730px;background:white}svg text{font:13px system-ui;fill:#475569}summary{cursor:pointer;font-weight:600}details{margin-top:32px;padding:18px 0;border-top:1px solid #94a3b8}code{color:#0f172a}label{white-space:nowrap}button:hover{border-color:#0f172a}@media print{body{padding:0}nav{display:none}.overflow{overflow:visible}table{font-size:12px}th,td{padding:5px}}
+</style>
+<header>ACADEMY LIFE 0.984 &nbsp; / &nbsp; WINDOWS · i5-10400F · 16 ГБ</header>
+<h1>Полный тик симуляции NPC</h1>
+<p>Шесть размеров населения, четыре режима. Для каждого запуска измерено 120 тиков после четырёх прогревочных. Время указано в миллисекундах. Переключите метрику для сравнения всех шести размеров.</p>
+<nav id="menu"></nav>
+<div class="overflow"><table id="main"></table></div>
+<p id="note"></p>
+<h2>Все тики &nbsp; <label><select id="size" aria-label="Количество NPC"></select></label></h2>
+<div id="legend"></div>
+<div class="overflow"><svg viewBox="0 0 1000 300" id="chart" role="img" aria-label="Время 120 последовательных тиков в миллисекундах"></svg></div>
+<div class="overflow"><table id="detail"></table></div>
+<p id="status"></p>
+<details open><summary>Как проводился замер</summary>
+<p>Для каждой комбинации запущена отдельная копия Ren’Py 8.6.2 с Python 3.12.7. Прогоны последовательные. У всех режимов одинаковый начальный состав, 10% медработников и одинаковые начальные значения генераторов случайных чисел. Нагрузка синтетическая. Каждый NPC накапливает 60 минут при имитации непрерывного времени. Тест охватывает пять игровых суток.</p>
+<p>Замер охватывает весь вызов <code>rnpc_routine_tick</code> с полным составом. Графика, сохранения, запуск игры и генерация NPC исключены. Частота кадров отдельно не измерялась. P95 и P99 получены линейной интерполяцией по 120 значениям. На P99 особенно влияют единичные задержки.</p>
+<p>Vanilla запускается без мода. В Python 0.2.4 используются основной процесс отдельно или игра и четыре дочерних процесса. Для 100 NPC только на стенде снижены два порога с 256 до 100. В остальных строках код мода не менялся. Режим четырёх работников задан принудительно. При пропуске прогноза расчёт завершается в игре. В версии 0.1.11 Rust работает с пулом Rayon из 12 потоков, часть функций выполняет Python.</p>
+<p>CPU рассчитан по сумме процессорного времени игры и всех дочерних процессов, делённой на время серии и 12 логических процессоров. 8,33% соответствует одному полностью занятому логическому процессору. Учитывается также дочерний conhost.exe. Внешний монитор исключён. Тесты последовательные, нагрузка Windows и частота CPU могли меняться. Для каждой комбинации оставлена одна серия. Первую серию Python ×1 на 10 000 NPC исключили из-за пересечения с посторонним запуском QA и повторили отдельно.</p>
+<p>Память опрашивалась примерно каждые 20 мс. Пик RSS — наибольшая одновременно измеренная сумма рабочих наборов, а не сумма индивидуальных максимумов. Общие страницы могут учитываться несколько раз. Private Bytes — объём частной выделенной памяти, включая потенциально выгруженные страницы. Единица МиБ равна 1 048 576 байтам.</p>
+</details>
+<script>
+const data=__ROWS__;
+const el=id=>document.getElementById(id);
+const modes=['vanilla','one','four','rayon'],labels=['Vanilla','Python ×1','Python +4','Rust + Rayon'];
+const colors=['#475569','#0369a1','#0f766e','#b45309'];
+const metrics={median_ms:'Медиана, мс',p95_ms:'P95, мс',p99_ms:'P99, мс',cpu_pct:'CPU, %',rss_peak_MiB:'Пик RSS, МиБ',rss_mean_MiB:'Средний RSS, МиБ',private_peak_MiB:'Пик Private, МиБ',cpu_ms_tick:'CPU-мс / тик',mean_ms:'Среднее, мс',max_ms:'Максимум, мс'};
+const sizes=[...new Set(data.map(d=>d.NPC))],fmt=(x,p=1)=>x==null?'—':x.toLocaleString('ru-RU',{minimumFractionDigits:p,maximumFractionDigits:p});
+function group(n){return modes.map(m=>data.find(d=>d.NPC===n&&d.mode===m))}
+const tr=(a,tag='td')=>'<tr>'+a.map(x=>'<'+tag+'>'+x+'</'+tag+'>').join('')+'</tr>';
+function view(k){
+el('menu').querySelectorAll('button').forEach(b=>b.setAttribute('aria-pressed',String(b.value===k)));
+el('main').innerHTML='<thead>'+tr(['NPC',...labels],'th')+'</thead><tbody>'+sizes.map(n=>{
+const vs=group(n).map(d=>d?.[k]),best=Math.min(...vs.filter(x=>x!=null));
+return '<tr><td>'+fmt(n,0)+'</td>'+vs.map(x=>'<td class="'+(x===best?'best':'')+'">'+fmt(x,k==='cpu_pct'?2:1)+'</td>').join('')+'</tr>'}).join('')+'</tbody>';
+el('note').textContent='Минимум в строке выделен цветом. Python +4 включает основной процесс и четырёх работников. При 100 NPC штатный мод оставляет один процесс.'}
+Object.entries(metrics).forEach(([k,label])=>{let b=document.createElement('button');b.value=k;b.textContent=label;b.onclick=()=>view(k);el('menu').append(b)});
+el('size').innerHTML=sizes.map(n=>'<option value="'+n+'">'+fmt(n,0)+' NPC</option>').join('');
+el('legend').innerHTML=labels.map((l,i)=>'<b style="color:'+colors[i]+'">━ '+l+'</b>').join('');
+function show(){
+let n=+el('size').value,rows=group(n),max=Math.max(...rows.flatMap(d=>d?.series||[])),step=Math.ceil(max/50)*10;
+let x=i=>84+888*i/119,y=v=>258-v*226/(step*5),parts=[];
+for(let i=0;i<6;i++){let t=y(i*step);parts.push('<path d="M84 '+t+' H972" stroke="#e2e8f0"/><text x="74" y="'+(t+4)+'" text-anchor="end">'+fmt(i*step,0)+'</text>')}
+for(let j of [1,20,40,60,80,100,120])parts.push('<text x="'+x(j-1)+'" y="284" text-anchor="middle">'+j+'</text>');
+rows.forEach((d,i)=>{if(!d)return;parts.push('<polyline fill="none" stroke="'+colors[i]+'" stroke-width="1.8" points="'+d.series.map((v,j)=>x(j)+','+y(v)).join(' ')+'"/>')});
+el('chart').innerHTML=parts.join('');
+el('detail').innerHTML=tr(['Режим','Медиана','P95','P99','CPU, %','Пик RSS, МиБ','CPU-мс / тик'],'th')+rows.map((d,i)=>tr([labels[i],...['median_ms','p95_ms','p99_ms','cpu_pct','rss_peak_MiB','cpu_ms_tick'].map(k=>fmt(d?.[k],k==='cpu_pct'?2:1))])).join('');
+el('status').textContent=rows.every(d=>d)&&new Set(rows.map(d=>d.final_sha256)).size===1?'Совпали итоговые состояния расписаний, позиции, действия, усталость, сроки обновления и состояние генератора Ren’Py.':'Итоговые контрольные суммы требуют проверки.'}
+el('size').onchange=show; el('size').value=sizes.includes(400)?400:sizes[0];view('median_ms');show();
+</script></html>

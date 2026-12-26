@@ -1,16 +1,12 @@
 """Перепроверка подписок после замены вложенных объектов и rollback."""
 
 import functools
-import sys
 from collections.abc import Mapping
 
 from .. import diagnostics
 from ..bridge.records import _reader
-from ..scratch import _local
 from . import replace
 
-# Тот же порядок типов задан в ffi/watch.rs.
-_DICT_INDEX = 6
 _MAX_WATCH_DEPTH = 5
 
 
@@ -37,29 +33,7 @@ def install_roster(runtime, cleanup, log):
 		replace(cleanup, runtime, "roster", roster)
 
 
-def build(runtime, watched):
-	records = sys.modules.get("academy_npc_records")
-	if records and records._api:
-		classes = records._api.revertable
-		keys = (
-			"work_of_RNPCs",
-			"npc_stats",
-			"birthday",
-			"appearance",
-			None,
-			frozenset(("depravity",)),
-			classes.RevertableDict,
-			classes.RevertableList,
-			int,
-			float,
-			str,
-			bool,
-			type(None),
-			bytes,
-		)
-	else:
-		keys = None
-
+def build(runtime):
 	bind = runtime._bind
 
 	def already_watched(obj, actor, fields):
@@ -77,26 +51,15 @@ def build(runtime, watched):
 			return bind(actor, npc)
 		if not already_watched(npc, actor, runtime._FIELDS):
 			return bind(actor, npc)
-		# На каждом возобновлении проверяем существование подписок и вложенные
-		# типы. Смена словаря при rollback автоматически выводит из быстрого пути.
-		if (
-			keys
-			and type(npc) is keys[_DICT_INDEX]
-			and type(actor) is str
-			and id(npc) not in records._pages
-			and watched(npc, actor, keys, runtime._watches, records._pages, runtime._birthday_ids)
-		):
-			return
-		# При обновлении общего списка вне пакета Rust подтверждает только
-		# полностью готовые подписки. Все остальные связывает сама игра.
-		if not getattr(_local, "active", None):
+		if not isinstance(npc, dict):
 			return bind(actor, npc)
 		read = _reader(npc)
 		birthday = read("birthday")
 		runtime._birthday_ids.add(id(birthday))
 		# Скалярные листья не могут содержать подписок. Проверяем каждую
 		# ссылку на вложенный контейнер, включая заменённые при откате.
-		for value in (read("work_of_RNPCs"), read("npc_stats"), birthday):
+		for field in runtime._NESTED:
+			value = birthday if field == "birthday" else read(field)
 			if type(value) not in scalar:
 				ensure_watch(value, actor, 1)
 		appearance = read("appearance")

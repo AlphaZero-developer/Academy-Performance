@@ -1,4 +1,4 @@
-"""Временные источники полей для старых состояний внешности в сохранении 0.983."""
+"""Временные источники полей для старых состояний внешности в сохранении 0.984."""
 
 import copy
 import functools
@@ -151,7 +151,7 @@ def _indexed_restore(original):
 	return restore
 
 
-def install(api, cleanup, saves, records, inspect=None, native_keys=None):
+def install(api, cleanup, saves, records, inspect=None):
 	"""Ограничивает копирование в одном месте подготовки переносимого снимка."""
 	snapshot = saves._PortableNpcSnapshot
 	if saves.copy is not copy or records is None:
@@ -171,10 +171,7 @@ def install(api, cleanup, saves, records, inspect=None, native_keys=None):
 	sequence = getattr(api.revertable, "RevertableList", None)
 	reader = history_candidates.HistoryFields(inspect) if inspect is not None else None
 
-	def keys(value):
-		if native_keys is None:
-			return history_check.string_keys(value)
-		return native_keys(value, str) == 1
+	keys = history_check.string_keys
 
 	def source(instance, value):
 		appearance = value.get("appearance")

@@ -4,7 +4,7 @@ import functools
 
 from .. import diagnostics
 
-_ROW = ("game/system/modules/npc/npc_interface.rpy", 997)
+_SCREEN_FILE = "game/system/modules/npc/npc_interface.rpy"
 _IDLE = "gui/npc_interface_new/choice_character/button_idle.png"
 _HOVER = "gui/npc_interface_new/choice_character/button_hover.png"
 _IDLE_ALPHA = 0.02
@@ -13,7 +13,8 @@ _NO_SELECTION = -1
 
 def _row(api, action):
 	button = api.display.focus.get_focused()
-	if getattr(button, "_location", None) != _ROW:
+	location = getattr(button, "_location", None)
+	if not location or location[0] != _SCREEN_FILE:
 		return None
 	if action is not button.hovered and action is not button.unhovered:
 		return None
@@ -33,7 +34,7 @@ def _row(api, action):
 def _images(api, backgrounds):
 	if not backgrounds:
 		im = api.display.im
-		backgrounds.extend((im.Alpha(_IDLE, _IDLE_ALPHA), im.Image(_HOVER)))
+		backgrounds.extend((api.store.Transform(_IDLE, alpha=_IDLE_ALPHA), im.Image(_HOVER)))
 	return backgrounds
 
 
@@ -45,10 +46,18 @@ def _paint(api, action, backgrounds):
 	if box is None:
 		return False
 
-	# В 0.983 random управляет только первым изображением строки. Не трогаем
+	# В 0.984 random управляет только первым изображением строки. Не трогаем
 	# текст, маску фокуса, действие выбора и состояние остальных экранов.
 	idle, hover = _images(api, backgrounds)
-	if box.children[0] not in (idle, hover) or "random" not in screen.scope:
+	background = box.children[0]
+	if isinstance(background, api.display.transform.Transform):
+		child = getattr(background, "child", None)
+		if getattr(child, "filename", None) != _IDLE or background.alpha != _IDLE_ALPHA:
+			return False
+		idle = background
+	elif background != hover:
+		return False
+	if "random" not in screen.scope:
 		return False
 
 	screen.scope["random"] = action.value
@@ -59,7 +68,7 @@ def _paint(api, action, backgrounds):
 
 
 def install(api, cleanup):
-	"""Подключает локальный путь только для штатного действия Ren'Py 8.4.1."""
+	"""Подключает локальный путь только для штатного действия Ren'Py 8.6.2."""
 	cls = getattr(api.store, "SetScreenVariable", None)
 	if not isinstance(cls, type) or "__call__" in vars(cls):
 		return

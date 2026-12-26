@@ -33,6 +33,8 @@ def _payload(record, signatures):
 
 def build(api, original):
 	"""Возвращает синхронный адаптер. Подпись и замена файла остаются в коде игры."""
+	if getattr(api, "emscripten", False):
+		return original
 	main = threading.main_thread()
 	pump = api.display.core.pygame.event.pump
 

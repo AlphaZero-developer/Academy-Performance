@@ -1,30 +1,23 @@
-"""Поддержка очереди сообщений Windows при простое окна Ren'Py."""
+"""Поддержка очереди сообщений SDL при простое окна Ren'Py."""
 
-import ctypes
 import functools
 import sys
 import time
 
 from . import replace
 
-WM_NULL = 0
 HEARTBEAT_SECONDS = 1.0
 PUMP_INTERVAL_SECONDS = 0.1
 
 
 def install(api, cleanup):
 	"""Включает обработку очереди до закрытия переданного ExitStack."""
-	if sys.platform != "win32":
+	pump = getattr(getattr(api.display.core.pygame, "event", None), "pump", None)
+	if not pump:
 		return
-
 	callbacks = api.config.periodic_callbacks
 	if any(getattr(fn, "_ap_window", False) for fn in callbacks):
 		return
-
-	# SDL может продолжать выдавать таймеры, пока Windows уже считает
-	# окно зависшим. WM_NULL проходит через очередь потока без ввода.
-	thread_id = ctypes.windll.kernel32.GetCurrentThreadId()
-	post = ctypes.windll.user32.PostThreadMessageW
 	next_post = 0.0
 
 	def heartbeat():
@@ -32,9 +25,8 @@ def install(api, cleanup):
 		now = time.monotonic()
 		if now >= next_post:
 			next_post = now + HEARTBEAT_SECONDS
-			# До следующего опроса SDL сообщение остаётся в очереди.
-			# Если игровой цикл остановлен, новых сообщений не будет.
-			post(thread_id, WM_NULL, 0, 0)
+			if getattr(api.game.interface, "started", False):
+				pump()
 
 	heartbeat._ap_window = True
 	callbacks.append(heartbeat)
@@ -49,7 +41,7 @@ def _remove_heartbeat(callbacks, heartbeat):
 
 def _prepare_screens(api, cleanup):
 	# При загрузке до первого кадра периодические вызовы ещё не идут.
-	# Между экранами даём SDL перенести сообщения Windows в свою очередь.
+	# Между экранами обновляем очередь событий.
 	# Сами события по-прежнему читает только Ren'Py.
 	slast = sys.modules.get("renpy.sl2.slast")
 	if slast is None:

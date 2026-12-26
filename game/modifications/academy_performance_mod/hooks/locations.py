@@ -18,7 +18,7 @@ def build(runtime):
 		for actor, npc in processed:
 			if actor not in actors:
 				continue
-			place = npc.get("location_npc")
+			place = runtime.movement_location(npc.get("location_npc"))
 			old = positions.get(actor)
 			members = locations.get(place)
 			if old == place and members is not None and actor in members and actor in positions:

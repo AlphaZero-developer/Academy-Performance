@@ -24,10 +24,10 @@ def _supported(log, entry_type, method):
 	return True
 
 
-def install(api, cleanup, rollback, records, reach=None):
+def install(api, cleanup, rollback, records):
 	"""Ограничивает сокращённый обход частной таблицей одного вызова движка."""
 	full = reachability.build(rollback, records)
-	compact = reachability.build(rollback, records, pruning=True, reach=reach)
+	compact = reachability.build(rollback, records, pruning=True)
 	log_type = rollback.RollbackLog
 	entry_type = rollback.Rollback
 	purge = log_type.purge_unreachable

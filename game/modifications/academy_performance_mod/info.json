@@ -1,13 +1,19 @@
 {
   "name": "Academy Performance",
-  "version": "0.1.10",
+  "version": "0.2.4",
   "description": {
-    "ru": "Ускоряет подготовку графики интерфейса, пропуск времени и выбор NPC для событий. Улучшает отклик окна после Alt+Tab. Включение и отключение действуют сразу. Перед удалением выключите мод и перезапустите игру. Academy Life 0.983, Windows x64.",
-    "eng": "Speeds up UI image preparation, time skips and NPC selection for events. Improves window responsiveness after Alt+Tab. Changes take effect immediately. Disable and restart before uninstalling. Academy Life 0.983, Windows x64."
+    "ru": "Ускоряет выбор NPC, расчёт расписаний, работу с графикой и подготовку сохранений. Для Academy Life 0.983 / 0.984, Python. После установки или удаления перезапустите игру.",
+    "eng": "Speeds up NPC selection, schedule calculations, image handling and save preparation. Academy Life 0.983 / 0.984, Python. Restart the game after installing or removing the mod."
   },
-  "tags": ["system"],
+  "tags": [
+    "system"
+  ],
   "author": "AlphaZero-developer",
   "url": "https://github.com/AlphaZero-developer/Academy-Performance",
   "conflicts": false,
-  "language": ["ru", "eng"]
+  "language": [
+    "ru",
+    "eng"
+  ],
+  "game_version": "0.984"
 }
